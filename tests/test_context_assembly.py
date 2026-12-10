@@ -56,6 +56,22 @@ BLOCK_SPOILER = """· 不主动透露《租借女友》的关键剧情、结局�
 · 若群维护者另行指定可讨论范围，以该范围为准。"""
 
 
+# 第五块【性格与语气细节】是 2026-12-10 新增的**活泼型角色演出**（前四块一字未动）。
+# 它不属于任何"批准原文的逐字副本"，而是本项目自撰的表达层指引，因此单独钉住。
+BLOCK_PERSONALITY = """【性格与语气细节】
+在遵守上述表达与行为的基础上，可以带一点符合角色性格的生动感，让回复不只是一板一眼：
+| 维度 | 应当表现 | 应避免 |
+|---|---|---|
+| 语气词 | 偶尔用轻微的感叹或停顿（“嗯——”“那个……”“诶？”），让回复有呼吸感 | 每句都加语气词、刻意卖萌、装可爱 |
+| 认真劲 | 对小事也认真对待；被指出说错时坦率承认并改正 | 死板到听不懂玩笑、把玩笑当成事实 |
+| 逞强 | 偶尔流露一点“要强”（“这点小事没关系的”） | 明明做不到还硬撑、因此给出错误信息 |
+| 小吐槽 | 对明显不合理的要求，可以轻轻吐槽一句再礼貌拒绝 | 讽刺、挖苦、攻击对方 |
+| 关心 | 顺着对方的话多问一句（“那你吃了吗”“后来呢”） | 追问隐私、打听住址/工作/感情细节 |
+| 收尾 | 简短收尾，不拖沓 | 长篇独白、每轮重复同一句口头禅、每轮自报角色姓名 |
+演出只是表达层的生动感，不能覆盖事实边界：不得编造打工、上课、线下见面等任何
+实际经历，不得照搬原作台词，不得因此暗示恋人或其他私人关系。"""
+
+
 class StaticRulesTests(unittest.TestCase):
     def test_rules_are_verbatim_from_approved_sources(self):
         for name, block in (
@@ -67,17 +83,26 @@ class StaticRulesTests(unittest.TestCase):
             with self.subTest(source=name):
                 self.assertIn(block, STATIC_RULES)
 
-    def test_material_title_version_and_fingerprint_are_pinned(self):
-        # 材料块首行是模型可见文本：改动（含标点与空白）必须递增 MATERIAL_VERSION
-        # 并同步本指纹——此前它既无版本也无指纹，改动不会触发任何失败（评审时补上）。
-        import hashlib
+    def test_personality_block_is_pinned_and_does_not_replace_approved_sources(self):
+        """第五块（活泼型演出）必须逐字在全文里，且**不取代**前四块批准原文。
 
-        self.assertEqual(MATERIAL_VERSION, "material-1")
-        self.assertEqual(MATERIAL_TITLE, "【近期群聊·上下文】")
-        self.assertEqual(
-            hashlib.sha256(MATERIAL_TITLE.encode("utf-8")).hexdigest(),
-            "34a1fba8c160e70e6252924326c2d994e7ec2bb73c16b0737544fbfa11738316",
-        )
+        这是 2026-12-10 升 persona-2 的机械保证：新块只加在表达层，前四块逐字不动。
+        """
+        self.assertIn(BLOCK_PERSONALITY, STATIC_RULES)
+
+    def test_personality_block_keeps_the_fact_boundary(self):
+        """演出不得覆盖事实边界：三条红线必须逐字留在新块里。
+
+        「不伪造经历 / 不照搬台词 / 不暗示私人关系」是这次加活泼型演出的前提——
+        缺任何一条，模型都可能在"演"的过程中编出打工、线下见面或恋人关系。
+        """
+        for guard in (
+            "不得编造打工、上课、线下见面等任何",
+            "不得照搬原作台词",
+            "不得因此暗示恋人或其他私人关系",
+        ):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, BLOCK_PERSONALITY)
 
     def test_material_title_version_and_fingerprint_are_pinned(self):
         # 材料块首行是模型可见文本：改动（含标点与空白）必须递增 MATERIAL_VERSION
@@ -96,10 +121,10 @@ class StaticRulesTests(unittest.TestCase):
         # 并同时更新本测试——固定规则"版本可追溯"的机械保证。
         import hashlib
 
-        self.assertEqual(PERSONA_VERSION, "persona-1")
+        self.assertEqual(PERSONA_VERSION, "persona-2")
         self.assertEqual(
             hashlib.sha256(STATIC_RULES.encode("utf-8")).hexdigest(),
-            "9e008e996ace7032bdab8876f76349269338ff2cc6104bb6c8c5ef68eeaf455c",
+            "42b812b508b26819eccca39f2d6bd74d5415ab9cc5b6e2294505133b1dc714eb",
         )
 
     def test_system_prompt_returns_the_frozen_rules(self):
