@@ -262,5 +262,59 @@ class StructuralTests(unittest.TestCase):
         self.assertNotIn("from astrbot", text)
 
 
+class CachedPricingTests(unittest.TestCase):
+    """缓存命中按独立单价计费（DeepSeek 前缀缓存：命中价约为未命中的 1/50）。"""
+
+    def test_cost_splits_cached_and_uncached_input(self):
+        """输入 1000（其中 900 命中）：未命中 100×1 + 命中 900×0.02 + 输出 100×2。"""
+        price = TokenPrice(Decimal("1"), Decimal("2"), Decimal("0.02"))
+        table = PriceTable({MODEL: price})
+        usage = TokenUsage(1000, 100, 900)
+        # 100*1 + 900*0.02 + 100*2 = 100 + 18 + 200 = 318 → 0.000318
+        self.assertEqual(table.cost(MODEL, usage), Decimal("0.000318"))
+
+    def test_cached_price_absent_falls_back_to_uncached(self):
+        """未配置缓存价时保守回落（只会高估，不会低估超支）。"""
+        table = PriceTable({MODEL: PRICE})
+        self.assertEqual(table.cost(MODEL, TokenUsage(1000, 100, 900)), Decimal("0.0012"))
+
+    def test_cached_tokens_reduce_cost_only_when_price_configured(self):
+        """同一用量，配置缓存价后成本严格更低；不配置则不变。"""
+        usage = TokenUsage(1000, 100, 900)
+        without = PriceTable({MODEL: PRICE}).cost(MODEL, usage)
+        with_cached = PriceTable({MODEL: TokenPrice(Decimal("1"), Decimal("2"), Decimal("0.02"))})
+        self.assertLess(with_cached.cost(MODEL, usage), without)
+
+    def test_uncached_input_tokens_is_derived(self):
+        self.assertEqual(TokenUsage(1000, 100, 900).uncached_input_tokens, 100)
+        self.assertEqual(TokenUsage(1000, 100, 0).uncached_input_tokens, 1000)
+        self.assertEqual(TokenUsage(1000, 100, 1000).uncached_input_tokens, 0)
+
+    def test_cached_cannot_exceed_input(self):
+        """命中量是输入总量的一部分：超出即非法，防止负的未命中量把成本算低。"""
+        with self.assertRaises(ValueError):
+            TokenUsage(100, 10, 101)
+        with self.assertRaises(ValueError):
+            TokenUsage(-1, 0, 0)
+        with self.assertRaises(ValueError):
+            TokenUsage(100, 10, -1)
+
+    def test_add_accumulates_cached_tokens(self):
+        total = TokenUsage(100, 10, 50) + TokenUsage(200, 20, 150)
+        self.assertEqual(total, TokenUsage(300, 30, 200))
+
+    def test_cached_price_rejects_negative_and_non_decimal(self):
+        with self.assertRaises(ValueError):
+            TokenPrice(Decimal("1"), Decimal("2"), Decimal("-1"))
+        with self.assertRaises(ValueError):
+            TokenPrice(Decimal("1"), Decimal("2"), 0.02)
+
+    def test_all_cached_input_is_not_free(self):
+        """全命中时仍按缓存价计费，不因未命中量为 0 而变免费。"""
+        table = PriceTable({MODEL: TokenPrice(Decimal("1"), Decimal("2"), Decimal("0.02"))})
+        # 1000*0.02 + 100*2 = 20 + 200 = 220 → 0.00022
+        self.assertEqual(table.cost(MODEL, TokenUsage(1000, 100, 1000)), Decimal("0.00022"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -353,11 +353,17 @@ def map_usage(raw: object) -> TokenUsage | None:
     缺失、畸形或**全零**一律返回 `None`（未知）：框架适配器在 API 未返回 usage 时
     会塞一个全零对象，与"真的用了 0 token"无法区分，因此按未知处理，由
     `budget.settle` 按预留估算——**绝不记成 0**（架构 §7.2、K10）。
+
+    **缓存命中量必须单独保留**：框架的 `TokenUsage` 把输入拆成 `input_other`
+    （未命中）与 `input_cached`（命中），两者单价可差数十倍。此处映射为
+    `input_tokens = input_other + input_cached`（输入总量）并把命中量记入
+    `cached_input_tokens`，由 `budget.cost` 按三段计价。
+    早期实现把两者相加后统一按未命中价计费，在高缓存命中率下会把成本高估数倍。
     """
     if raw is None:
         return None
     if isinstance(raw, TokenUsage):
-        return raw if (raw.input_tokens or raw.output_tokens) else None
+        return raw if (raw.input_tokens or raw.output_tokens or raw.cached_input_tokens) else None
     values: list[int] = []
     for name in ("input_other", "input_cached", "output"):
         value = getattr(raw, name, None)
@@ -368,7 +374,11 @@ def map_usage(raw: object) -> TokenUsage | None:
     output_tokens = values[2]
     if not input_tokens and not output_tokens:
         return None
-    return TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens)
+    return TokenUsage(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=values[1],
+    )
 
 
 # ---- 去向 ----

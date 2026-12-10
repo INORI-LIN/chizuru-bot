@@ -71,7 +71,7 @@ class ResponseFactsTests(unittest.TestCase):
         response = TripwireResponse(FrameworkUsage(other=10, cached=5, output=7))
         self.assertEqual(
             ResponseFacts.from_response(response).usage,
-            TokenUsage(input_tokens=15, output_tokens=7),
+            TokenUsage(input_tokens=15, output_tokens=7, cached_input_tokens=5),
         )
 
     def test_rejects_responses_without_usable_role(self):
@@ -389,10 +389,22 @@ class RetryTests(unittest.TestCase):
 
 class UsageMappingTests(unittest.TestCase):
     def test_sums_framework_fields(self):
+        """输入总量 = 未命中 + 命中；命中量单独保留供三段计价。"""
         self.assertEqual(
             map_usage(FrameworkUsage(other=10, cached=5, output=7)),
-            TokenUsage(input_tokens=15, output_tokens=7),
+            TokenUsage(input_tokens=15, output_tokens=7, cached_input_tokens=5),
         )
+
+    def test_cached_tokens_are_preserved_not_merged_into_uncached(self):
+        """命中量必须保留：合并后按未命中价计费会在高命中率下把成本高估数倍。"""
+        mapped = map_usage(FrameworkUsage(other=100, cached=900, output=10))
+        self.assertEqual(mapped.cached_input_tokens, 900)
+        self.assertEqual(mapped.uncached_input_tokens, 100)
+        self.assertEqual(mapped.input_tokens, 1000)
+
+    def test_zero_cached_still_maps(self):
+        mapped = map_usage(FrameworkUsage(other=10, cached=0, output=7))
+        self.assertEqual(mapped, TokenUsage(input_tokens=10, output_tokens=7, cached_input_tokens=0))
 
     def test_missing_or_malformed_usage_is_unknown_never_zero(self):
         class Partial:
@@ -422,8 +434,17 @@ class UsageMappingTests(unittest.TestCase):
                 self.assertIsNone(map_usage(raw))
 
     def test_budget_token_usage_passes_through_but_zero_means_unknown(self):
-        self.assertEqual(map_usage(TokenUsage(3, 4)), TokenUsage(input_tokens=3, output_tokens=4))
+        self.assertEqual(
+            map_usage(TokenUsage(3, 4)),
+            TokenUsage(input_tokens=3, output_tokens=4, cached_input_tokens=0),
+        )
         self.assertIsNone(map_usage(TokenUsage()))
+
+    def test_budget_token_usage_with_cache_passes_through(self):
+        self.assertEqual(
+            map_usage(TokenUsage(100, 4, 90)),
+            TokenUsage(input_tokens=100, output_tokens=4, cached_input_tokens=90),
+        )
 
 
 class FollowUpTests(unittest.TestCase):
