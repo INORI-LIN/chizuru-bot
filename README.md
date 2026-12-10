@@ -40,8 +40,10 @@
 
 ```text
 astrbot_plugin_chizuru/   插件本体（唯一框架入口是 main.py）
-  main.py                 生命周期与钩子注册、唯一装配点与出站路径
+  main.py                 唯一框架入口：生命周期、事件分流、聊天装配、唯一出站路径、宿主窄接口转发
   extraction.py           记忆抽取链装配层（准入→预留→调度→解析→写回；不导入框架、零出站）
+  memory_commands.py      记忆命令面装配层（授权两步/查看/纠正/删除；只走固定提示、不调模型）
+  group_commands.py       群命令面装配层（千鹤 状态/帮助/上下文 退出加入/群上下文 开关/清空/暂停恢复）
   config.py               fail-closed 配置模型（畸形配置整体拒绝）
   policy.py               纯触发分类（只判触发形态，不判权限/采集资格）
   keys.py                 隔离键与修订号快照
@@ -123,3 +125,4 @@ bash scripts/s0/run_all.sh
 | [`docs/01-requirements.md`](docs/01-requirements.md) | 需求拆分与验收用例 A01—A19（**验收依据**） |
 | [`docs/02-architecture.md`](docs/02-architecture.md) | 服务架构：信任边界、数据生命周期、并发与故障策略、环境基线 |
 | [`docs/03-implementation-plan.md`](docs/03-implementation-plan.md) | 实施拆分：阶段门禁、任务卡、依赖图、风险登记（**进度权威**） |
+| [`docs/04-refactor-notes.md`](docs/04-refactor-notes.md) | 2026-12-10 命令面与抽取链外移的变更说明（重构范围、模块边界、宿主窄接口、行为不变性保证） |
