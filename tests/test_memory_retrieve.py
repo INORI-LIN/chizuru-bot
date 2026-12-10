@@ -50,7 +50,7 @@ def fact(record_id: int = 1, category: str = "address", content: str = "叫我�
 
 class BlockTemplateTests(unittest.TestCase):
     def test_version_is_pinned(self):
-        self.assertEqual(MEMORY_BLOCK_VERSION, "memory-block-1")
+        self.assertEqual(MEMORY_BLOCK_VERSION, "memory-block-2")
 
     def test_labels_are_the_requirement_wording(self):
         # 类别名逐字取需求 §4.3 的"可保存"表；改动即改需求口径，必须重审。
@@ -73,9 +73,9 @@ class BlockTemplateTests(unittest.TestCase):
         block = render_block((fact(1, "address", "小林"), fact(2, "interest", "看番")))
         self.assertEqual(
             block.render(),
-            "【本人记忆·临时材料】\n· 本人希望的称呼：小林\n· 一般兴趣：看番",
+            "【群友聊天记录·称呼与偏好】\n· 本人希望的称呼：小林\n· 一般兴趣：看番",
         )
-        self.assertEqual(MEMORY_BLOCK_TITLE, "【本人记忆·临时材料】")
+        self.assertEqual(MEMORY_BLOCK_TITLE, "【群友聊天记录·称呼与偏好】")
         self.assertEqual(LINE_PREFIX, "· ")
 
 

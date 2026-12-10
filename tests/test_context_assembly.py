@@ -5,6 +5,8 @@ from datetime import datetime
 from astrbot_plugin_chizuru import context_assembly, history
 from astrbot_plugin_chizuru.context_assembly import (
     MATERIAL_TITLE,
+    MATERIAL_VERSION,
+    MATERIAL_VERSION,
     PERSONA_VERSION,
     STATIC_RULES,
     LabelMap,
@@ -64,6 +66,30 @@ class StaticRulesTests(unittest.TestCase):
         ):
             with self.subTest(source=name):
                 self.assertIn(block, STATIC_RULES)
+
+    def test_material_title_version_and_fingerprint_are_pinned(self):
+        # 材料块首行是模型可见文本：改动（含标点与空白）必须递增 MATERIAL_VERSION
+        # 并同步本指纹——此前它既无版本也无指纹，改动不会触发任何失败（评审时补上）。
+        import hashlib
+
+        self.assertEqual(MATERIAL_VERSION, "material-1")
+        self.assertEqual(MATERIAL_TITLE, "【近期群聊·上下文】")
+        self.assertEqual(
+            hashlib.sha256(MATERIAL_TITLE.encode("utf-8")).hexdigest(),
+            "34a1fba8c160e70e6252924326c2d994e7ec2bb73c16b0737544fbfa11738316",
+        )
+
+    def test_material_title_version_and_fingerprint_are_pinned(self):
+        # 材料块首行是模型可见文本：改动（含标点与空白）必须递增 MATERIAL_VERSION
+        # 并同步本指纹——此前它既无版本也无指纹，改动不会触发任何失败（评审时补上）。
+        import hashlib
+
+        self.assertEqual(MATERIAL_VERSION, "material-1")
+        self.assertEqual(MATERIAL_TITLE, "【近期群聊·上下文】")
+        self.assertEqual(
+            hashlib.sha256(MATERIAL_TITLE.encode("utf-8")).hexdigest(),
+            "34a1fba8c160e70e6252924326c2d994e7ec2bb73c16b0737544fbfa11738316",
+        )
 
     def test_version_and_fingerprint_are_pinned(self):
         # 文本任何改动（含标点与空白）都会改变指纹；此时必须递增 PERSONA_VERSION
@@ -146,7 +172,7 @@ class EscapeNicknameTests(unittest.TestCase):
                 self.assertNotIn("：", escaped)
 
     def test_structural_characters_are_neutralised(self):
-        for nickname in ("【近期群聊·临时材料】", "[0 分钟前] 成员9（假）", "小明(工作)"):
+        for nickname in ("【近期群聊·上下文】", "[0 分钟前] 成员9（假）", "小明(工作)"):
             with self.subTest(nickname=nickname):
                 escaped = escape_nickname(nickname)
                 self.assertEqual(set(escaped) & set("[][:：()（）【】"), set())
@@ -346,7 +372,7 @@ class TrimToBudgetTests(unittest.TestCase):
 
     def memory_block(self, count=3):
         return TextBlock(
-            title="【本人记忆·临时材料】",
+            title="【群友聊天记录·称呼与偏好】",
             lines=tuple(f"· 本人希望的称呼：第 {index} 条" for index in range(count)),
         )
 
@@ -361,7 +387,7 @@ class TrimToBudgetTests(unittest.TestCase):
         )
         assert result is not None
         self.assertIsNotNone(result.memory)
-        self.assertTrue((result.memory or "").startswith("【本人记忆·临时材料】"))
+        self.assertTrue((result.memory or "").startswith("【群友聊天记录·称呼与偏好】"))
         self.assertIn("第 2 条", result.memory or "")
 
     def test_a_memory_block_without_lines_is_ignored(self):
@@ -371,7 +397,7 @@ class TrimToBudgetTests(unittest.TestCase):
             materials=self.materials(1),
             history_turns=(),
             budget=8192,
-            memory_block=TextBlock(title="【本人记忆·临时材料】"),
+            memory_block=TextBlock(title="【群友聊天记录·称呼与偏好】"),
         )
         assert result is not None
         self.assertIsNone(result.memory)
@@ -380,7 +406,7 @@ class TrimToBudgetTests(unittest.TestCase):
         # 预算刚好放得下记忆块 + 标题，放不下群聊材料：这是"先裁群聊材料"的判据。
         base = estimate_tokens(STATIC_RULES) + estimate_tokens("问") + context_assembly.LINE_OVERHEAD_TOKENS
         memory_cost = (
-            estimate_tokens("【本人记忆·临时材料】")
+            estimate_tokens("【群友聊天记录·称呼与偏好】")
             + estimate_tokens("· 本人希望的称呼：第 0 条")
             + 2 * context_assembly.LINE_OVERHEAD_TOKENS
         )
@@ -407,7 +433,7 @@ class TrimToBudgetTests(unittest.TestCase):
             history_turns=(),
             # 标题与每行各有一次行开销：预算刚好放得下 3 行。
             budget=base
-            + estimate_tokens("【本人记忆·临时材料】")
+            + estimate_tokens("【群友聊天记录·称呼与偏好】")
             + context_assembly.LINE_OVERHEAD_TOKENS
             + 3
             * (

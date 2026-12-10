@@ -2107,7 +2107,7 @@ class MemoryInjectionTests(AssemblyTestCase):
         await self.plugin.on_message(self.mention("我今天有点累", message_id="m-1"))
 
         parts = list(provider.calls[0]["extra_user_content_parts"])
-        memory = [part for part in parts if "【本人记忆·临时材料】" in part.text]
+        memory = [part for part in parts if "【群友聊天记录·称呼与偏好】" in part.text]
         self.assertEqual(len(memory), 1)
         self.assertIn("· 本人希望的称呼：小林", memory[0].text)
         # 注入片段是临时 part：框架若把这一轮交给持久化会被剔除（K6）。
@@ -2150,7 +2150,7 @@ class MemoryInjectionTests(AssemblyTestCase):
 
         parts = "".join(part.text for part in provider.calls[0]["extra_user_content_parts"])
         self.assertNotIn("别人的记录", parts)
-        self.assertNotIn("【本人记忆·临时材料】", parts)
+        self.assertNotIn("【群友聊天记录·称呼与偏好】", parts)
 
     async def test_expired_records_are_not_injected(self):
         provider = fakes.FakeProvider(script=[fakes.FakeLLMResponse(text="嗯，我在。")])
@@ -2162,7 +2162,7 @@ class MemoryInjectionTests(AssemblyTestCase):
         await self.plugin.on_message(self.mention("你好", message_id="m-1"))
 
         parts = "".join(part.text for part in provider.calls[0]["extra_user_content_parts"])
-        self.assertNotIn("【本人记忆·临时材料】", parts)
+        self.assertNotIn("【群友聊天记录·称呼与偏好】", parts)
 
     async def test_a_midflight_correction_drops_the_extraction_write(self):
         member = plugin_module.MemberKey(self.group_key(), "30001")
@@ -2279,7 +2279,7 @@ class MemoryRobustnessTests(AssemblyTestCase):
 
         # D12：库不可用时退回普通聊天——不注入记忆、不抽取，但回复照常送达。
         parts = "".join(part.text for part in provider.calls[0]["extra_user_content_parts"])
-        self.assertNotIn("【本人记忆·临时材料】", parts)
+        self.assertNotIn("【群友聊天记录·称呼与偏好】", parts)
         self.assertEqual(len(provider.calls), 1)
         self.assertEqual(len(self.sent), 1)
 
@@ -2428,7 +2428,7 @@ class MemoryConsentCommandTests(AssemblyTestCase):
         await self.plugin.on_message(self.mention("叫我小林就好", message_id="m-1"))
         # 旧版本的残留授权行：既不注入记忆，也不抽取（只有一次聊天调用）。
         parts = "".join(part.text for part in provider.calls[0]["extra_user_content_parts"])
-        self.assertNotIn("【本人记忆·临时材料】", parts)
+        self.assertNotIn("【群友聊天记录·称呼与偏好】", parts)
         self.assertEqual(len(provider.calls), 1)
 
     # ---- S3-04：状态与查看 ----
