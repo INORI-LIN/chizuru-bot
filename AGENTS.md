@@ -58,7 +58,7 @@ export ASTRBOT_BUILD_DASHBOARD=0   # 阻止上游构建钩子运行 npm
 ```
 
 ```sh
-# 全量离线核验：8 个核验脚本 + 全部单元测试（当前共 817 项单元测试）
+# 全量离线核验：8 个核验脚本 + 全部单元测试（当前共 838 项单元测试）
 bash scripts/s0/run_all.sh
 
 # 只跑全部单元测试
@@ -80,7 +80,7 @@ env -u VIRTUAL_ENV uv run --project "$PWD/.runtime/astrbot" --no-sync --offline 
 
 `run_all.sh` 的顺序：`check_env`(S0-01) → `check_outbound`(S0-06) → `check_gating`(S0-02) →
 `check_collect`(S0-03) → `check_temp`(S0-04) → `check_history`(S0-05) → `check_single_call`(S1-10) →
-`check_audit`(S4-04) → `unittest discover`。**“全绿” = 8 个脚本各自 exit 0（内部打印 `N/M PASS`）+ 817 项单测全部通过**；任一失败即非全绿。
+`check_audit`(S4-04) → `unittest discover`。**“全绿” = 8 个脚本各自 exit 0（内部打印 `N/M PASS`）+ 838 项单测全部通过**；任一失败即非全绿。
 
 环境与锁一致性（S0-01 判据，改动环境后必须复核）：
 
@@ -510,3 +510,23 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
 6. **一处取舍**：「逞强」有内在张力（千鹤确实要强，但机器人不能因此给错误信息），
    故「应避免」明确写「明明做不到还硬撑、因此给出错误信息」——**演出永远让位于事实**。
 7. **未执行任何在线步骤**，O-01—O-21 仍全部"未执行"；**S4 仍不得宣称完成**。
+
+### 2026-12-10（五）— 补三个外移模块的边界断言与群命令面专属测试
+
+**背景**：重构后复查发现三个新模块的「不导入框架」声明**没有任何机械保证**——
+现有 14 个模块都有纯度断言，这三个没有；`group_commands.py` 在测试里被提及 **0 次**。
+
+1. **新增 `tests/test_command_surface_purity.py`（7 项）**：钉住三个外移模块的边界——
+   运行时不得导入 `astrbot.*`（`TYPE_CHECKING` 下允许）、不得导入 `subprocess`/`socket`/
+   `http`/`urllib`、不得直接 `.send()`、命令面不得自己调模型、宿主接口必须是 `Protocol`、
+   不得反向导入 `main`。**写法说明**：不用 `ast.walk` 全树扫描（那会把 `TYPE_CHECKING`
+   块里的导入也算进去），而是按 `if TYPE_CHECKING:` 精确切分运行时与类型期。
+2. **新增 `tests/test_group_commands.py`（14 项）**：用轻量假宿主验证模块级契约——
+   编排顺序（去重 → 授权 → 观测 → 出站）、失败配对（`message_id` 缺失/重复事件/权限不足
+   时不出站且审计正确）、`dedup` 的 begin/release/finish 配对、纯函数边界
+   （`describe_group` 无存储或读失败一律按"未告知"、绝不建行；`notice_version_ready`
+   版本不一致 fail-closed；`set_paused` 无策略行时先建行）。
+3. **两项测试都经违规注入验证有效**：注入「框架导入移到运行时」→ 3 项断言精确报错；
+   注入「权限不足不 release」→ 抓到会导致事件永久占用的 bug。测试不是空壳。
+4. 测试 817 → **838 项**；模块数 30 → **32**。
+5. **未执行任何在线步骤**，O-01—O-21 仍全部"未执行"；**S4 仍不得宣称完成**。
