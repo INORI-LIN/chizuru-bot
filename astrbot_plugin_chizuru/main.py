@@ -119,6 +119,7 @@ from . import (
     commands,
     context_assembly,
     extraction,
+    group_commands,
     memory_commands,
     fixed_notice,
     health,
@@ -493,24 +494,24 @@ class ChizuruPlugin(Star):
         if intent is None:
             await self._handle_chat(event, facts, settings, services)
         elif intent.kind is commands.CommandKind.STATUS:
-            await self._handle_status(event, facts, settings, services, intent)
+            await group_commands.handle_status(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.CONTEXT_LEAVE,
             commands.CommandKind.CONTEXT_JOIN,
         ):
-            await self._handle_context_switch(event, facts, settings, services, intent)
+            await group_commands.handle_context_switch(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.GROUP_NOTICE_OPEN,
             commands.CommandKind.GROUP_NOTICE_CONFIRM,
         ):
-            await self._handle_group_notice(event, facts, settings, services, intent)
+            await group_commands.handle_group_notice(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.GROUP_CONTEXT_CLOSE,
             commands.CommandKind.CONTEXT_CLEAR,
             commands.CommandKind.PAUSE,
             commands.CommandKind.RESUME,
         ):
-            await self._handle_group_control(event, facts, settings, services, intent)
+            await group_commands.handle_group_control(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.MEMORY_ENABLE,
             commands.CommandKind.MEMORY_CONFIRM,
@@ -529,7 +530,7 @@ class ChizuruPlugin(Star):
         ):
             await memory_commands.handle_memory_control(self, event, facts, settings, services, intent)
         elif intent.kind is commands.CommandKind.HELP:
-            await self._handle_help(event, facts, settings, services, intent)
+            await group_commands.handle_help(self, event, facts, settings, services, intent)
         else:
             # 防御分支：`commands.parse` 认识的 kind 已全部有归属，走到这里只可能是
             # 解析器新增了 kind 而分发漏接——按旧口径记审计，不猜行为。
@@ -1239,6 +1240,45 @@ class ChizuruPlugin(Star):
             ttl_seconds=settings.memory.ttl_days * 24 * 3600,
         )
 
+    # ---- 群命令面宿主窄接口（供 `group_commands` 模块转发；判定仍只有一份实现） ----
+
+    def observe_platform(self, services: _Services, settings: Settings) -> None:
+        """`group_commands.GroupCommandHost.observe_platform` 的转发。
+
+        **宿主侧唯一碰 `context.get_platform_inst()` 的地方**——群命令面模块因此
+        不必导入框架，保持可在纯标准库环境下单测。
+        """
+        self._observe_platform(services, settings)
+
+    async def deliver(
+        self,
+        event: AstrMessageEvent,
+        facts: MessageFacts,
+        settings: Settings,
+        services: _Services,
+        group: GroupKey,
+        text: str,
+        *,
+        kind: SendKind,
+        llm_invoked: bool,
+    ) -> tuple[Outcome, bool]:
+        """`group_commands.GroupCommandHost.deliver` 的转发（唯一出站路径）。"""
+        return await self._deliver(
+            event, facts, settings, services, group, text, kind=kind, llm_invoked=llm_invoked
+        )
+
+    async def deliver_fixed(
+        self,
+        event: AstrMessageEvent,
+        facts: MessageFacts,
+        settings: Settings,
+        services: _Services,
+        group: GroupKey,
+        text: str,
+    ) -> Outcome:
+        """`group_commands.GroupCommandHost.deliver_fixed` 的转发。"""
+        return await self._deliver_fixed(event, facts, settings, services, group, text)
+
     # ---- 记忆命令面宿主窄接口（供 `memory_commands` 模块转发；判定仍只有一份实现） ----
 
     @staticmethod
@@ -1303,16 +1343,17 @@ class ChizuruPlugin(Star):
         """`memory_commands.MemoryCommandHost.memory_snapshot` 的转发。"""
         return self._memory_snapshot(services, member)
 
-    def clear_group_history(
+    async def clear_group_history(
         self,
+        event: AstrMessageEvent,
         services: _Services,
-        facts: MessageFacts,
-        settings: Settings,
         group: GroupKey,
-        message_id: str,
-    ) -> object:
-        """`memory_commands.MemoryCommandHost.clear_group_history` 的转发。"""
-        return self._clear_group_history(services, facts, settings, group, message_id)
+    ) -> None:
+        """`clear_group_history` 的转发（`memory_commands` 与 `group_commands` 共用）。
+
+        签名与 `_clear_group_history` 一致：`(event, services, group)`。
+        """
+        await self._clear_group_history(event, services, group)
 
     def record_cleanup_failure(
         self, services: _Services, group: GroupKey, *, count: int = 1
@@ -1410,68 +1451,6 @@ class ChizuruPlugin(Star):
 
     # ---- 控制：千鹤 状态 ----
 
-    async def _handle_status(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """维护者状态查询：全链路只读，且在任何模型工作之前完成。"""
-        group = self._group_key(facts)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            # 权限不足不发提示（附录 D.2 no_permission_reply=false 的插件侧对应）。
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        self._observe_platform(services, settings)
-        snapshot = services.health.snapshot(
-            budget=services.budget.snapshot(),
-            scheduler=services.scheduler.stats(),
-        )
-        lines = list(health.format_report(snapshot, configured=settings.identity_configured))
-        lines.append(self._describe_group(services, facts))
-        report = "\n".join(lines)
-        outcome, _ = await self._deliver(
-            event,
-            facts,
-            settings,
-            services,
-            group,
-            report,
-            kind=SendKind.FIXED_NOTICE,
-            llm_invoked=False,
-        )
-        services.dedup.finish(key, outcome)
-
-    def _describe_group(self, services: _Services, facts: MessageFacts) -> str:
-        """群上下文状态行（**维护者可见新文案，待评审**）：只读，绝不建行。
-
-        无存储或读失败时按"未告知"显示——降级原因由 `health` 的既有行解释。
-        """
-        stored = services.storage
-        if stored is None or stored.database.failed:
-            return notice.describe_policy(notice_version="", context_enabled=False, paused=False)
-        try:
-            policy = stored.groups.policy(self._group_key(facts))
-        except storage.StorageFailure:
-            return notice.describe_policy(notice_version="", context_enabled=False, paused=False)
-        return notice.describe_policy(
-            notice_version=policy.notice_version,
-            context_enabled=policy.context_enabled,
-            paused=policy.paused,
-        )
-
     def _observe_platform(self, services: _Services, settings: Settings) -> None:
         """按 `health` 的提取契约读平台状态：只读 `status` 与错误条数。"""
         try:
@@ -1494,334 +1473,6 @@ class ChizuruPlugin(Star):
         self._audit(services, redact.EventCategory.PLATFORM_STATE, count=error_count)
 
     # ---- 控制：帮助（S1-17） ----
-
-    async def _handle_help(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """成员命令：逐字回复附录 C.6 的使用说明（S1-17）。
-
-        零模型调用、不写互动历史、不触发抽取；经 `FIXED_NOTICE` 出站，因此暂停群里
-        仍然可达（与 `千鹤 状态`、记忆类回执同例）。文案不含任何用户数据，不需要
-        发送前重读修订号。
-        """
-        group = self._group_key(facts)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            # 可信范围内的成员即可（MEMBER 档）；拒绝不发提示，与既有命令同口径。
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        outcome = await self._deliver_fixed(
-            event, facts, settings, services, group, help_notice.HELP_NOTICE_TEXT
-        )
-        services.dedup.finish(key, outcome)
-
-    # ---- 控制：上下文 退出 / 加入（S2-04） ----
-
-    async def _handle_context_switch(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """成员本人的上下文退出/加入：确定性状态变更，**本批静默**（回执文案待审）。
-
-        顺序：先持久化 → 再清本人缓冲 → 最后清受影响群历史。即使历史清理失败，
-        采集也已经停止（fail-closed），且不虚报已删除（架构 §8.3）。
-        """
-        group = self._group_key(facts)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        stored = services.storage
-        if stored is None or stored.database.failed:
-            # 无法持久化就什么都不做：不虚报成功，相关能力保持关闭。
-            services.health.set_degraded(health.Degradation.MEMORY_STORE_FAILED)
-            self._audit(
-                services,
-                redact.EventCategory.CONTEXT_OP,
-                parts=(facts.group_id, message_id),
-                code=redact.ErrorCode.MEMORY_STORE_FAILED,
-            )
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        member = MemberKey(group, facts.sender_id)
-        try:
-            if intent.kind is commands.CommandKind.CONTEXT_LEAVE:
-                stored.members.opt_out(member)
-                services.context_buffer.clear_member(member)
-                await self._clear_group_history(event, services, group)
-            else:
-                stored.members.opt_in(
-                    member,
-                    required_notice_version=settings.notice_version,
-                )
-        except storage.PolicyRefused:
-            # 本群未告知/未开启/已暂停：加入不生效，按忽略记录（不发提示）。
-            services.dedup.finish(key, Outcome.COMPLETED)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        except storage.StorageFailure:
-            services.health.set_degraded(health.Degradation.MEMORY_STORE_FAILED)
-            self._audit(
-                services,
-                redact.EventCategory.CONTEXT_OP,
-                parts=(facts.group_id, message_id),
-                code=redact.ErrorCode.MEMORY_STORE_FAILED,
-            )
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        self._audit(services, redact.EventCategory.CONTEXT_OP)
-        services.dedup.finish(key, Outcome.COMPLETED)
-
-    # ---- 控制：群告知两步开启（S2-02） ----
-
-    async def _handle_group_notice(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """`群上下文 开启` / `群上下文 确认开启`：两步告知（B1a），文案逐字取自附录 C.1。
-
-        第一步只回复全文并记录待确认窗口（写入面不发生）；第二步在窗口内同群同人才写入
-        告知版本并开启采集。窗口不满足时**重发全文并重开窗口**——B1a 的"要求重新发起"
-        因此不需要任何新文案。
-        """
-        group = self._group_key(facts)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        if not self._notice_version_ready(settings, services):
-            # 部署声明的文案版本与插件内文本不一致：不展示、不写入、不回（回执文案待审），
-            # 只留审计——否则会出现"写了版本 A 却按版本 B 判定"的永不开启。
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        if intent.kind is commands.CommandKind.GROUP_NOTICE_OPEN:
-            outcome = await self._deliver_notice(
-                event, facts, settings, services, group, actor_id=facts.sender_id
-            )
-            services.dedup.finish(key, outcome)
-            return
-
-        confirmed = services.notice.confirm(
-            group,
-            actor_id=facts.sender_id,
-            version=settings.notice_version,
-        )
-        if confirmed is notice.ConfirmOutcome.CONFIRMED:
-            outcome = self._record_notice(group, facts, settings, services, message_id)
-            services.dedup.finish(key, outcome)
-            return
-
-        # 过期 / 换人 / 无待确认 / 版本不符：一律重发全文并重开窗口（语义完全相同）。
-        outcome = await self._deliver_notice(
-            event, facts, settings, services, group, actor_id=facts.sender_id
-        )
-        services.dedup.finish(key, outcome)
-
-    def _notice_version_ready(self, settings: Settings, services: _Services) -> bool:
-        """部署配置的告知版本必须与插件内文案版本一致，否则拒绝（fail-closed）。
-
-        不一致时宁可什么都不做：写入 A 却按 B 判定会让采集永远打不开，而群内文案
-        （告知全文）此时与实际采集行为不符，不能靠猜。
-        """
-        if settings.notice_version == notice.NOTICE_VERSION:
-            return True
-        self._audit(
-            services,
-            redact.EventCategory.CONTEXT_OP,
-            code=redact.ErrorCode.REQUEST_INVALID,
-        )
-        return False
-
-    def _record_notice(
-        self,
-        group: GroupKey,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        message_id: str,
-    ) -> Outcome:
-        """写入告知版本、时间与告知人（幂等）；无存储或写失败都按"未发生"处理。"""
-        stored = services.storage
-        if stored is None or stored.database.failed:
-            self._storage_failed(services, facts, message_id, category=redact.EventCategory.CONTEXT_OP)
-            return Outcome.COMPLETED
-        try:
-            stored.groups.record_notice_confirmed(
-                group,
-                version=settings.notice_version,
-                actor_id=facts.sender_id,
-            )
-        except storage.StorageFailure:
-            self._storage_failed(services, facts, message_id, category=redact.EventCategory.CONTEXT_OP)
-            return Outcome.COMPLETED
-        self._audit(services, redact.EventCategory.CONTEXT_OP)
-        return Outcome.COMPLETED
-
-    async def _deliver_notice(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        group: GroupKey,
-        *,
-        actor_id: str,
-    ) -> Outcome:
-        """回复告知全文；**只有送达成功才记录待确认窗口**（B1a 步骤 1）。"""
-        outcome, sent = await self._deliver(
-            event,
-            facts,
-            settings,
-            services,
-            group,
-            notice.NOTICE_TEXT,
-            kind=SendKind.FIXED_NOTICE,
-            llm_invoked=False,
-        )
-        if sent:
-            services.notice.begin(group, actor_id=actor_id, version=settings.notice_version)
-        self._audit(services, redact.EventCategory.CONTEXT_OP)
-        return outcome
-
-    # ---- 控制：关闭 / 清空 / 暂停 / 恢复（S2-05） ----
-
-    async def _handle_group_control(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """`群上下文 关闭`、`上下文 清空`、`千鹤 暂停/恢复`：状态变更，**静默无回执**。
-
-        顺序：先写状态（失败即停采）→ 再清缓冲 → 最后清受影响群历史。"暂停时保留成员
-        删除通道"由结构保证：`上下文 退出` 只读成员状态，不看 `paused`。
-        """
-        group = self._group_key(facts)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        stored = services.storage
-        available = stored is not None and not stored.database.failed
-
-        if intent.kind is commands.CommandKind.CONTEXT_CLEAR:
-            # 清空是隐私动作：存储不可用时仍清内存与会话历史，只跳过修订号（在途失效收窄）。
-            if available:
-                try:
-                    stored.groups.bump_revision(group)
-                except storage.StorageFailure:
-                    self._storage_failed(services, facts, message_id, category=redact.EventCategory.CONTEXT_OP)
-            else:
-                self._audit(
-                    services,
-                    redact.EventCategory.CONTEXT_OP,
-                    parts=(facts.group_id, message_id),
-                    code=redact.ErrorCode.MEMORY_STORE_FAILED,
-                )
-            services.context_buffer.clear_group(group)
-            await self._clear_group_history(event, services, group)
-            self._audit(services, redact.EventCategory.CONTEXT_OP)
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        if not available:
-            self._storage_failed(services, facts, message_id, category=redact.EventCategory.CONTEXT_OP)
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        try:
-            if intent.kind is commands.CommandKind.GROUP_CONTEXT_CLOSE:
-                stored.groups.set_context_enabled(
-                    group,
-                    enabled=False,
-                    required_notice_version=settings.notice_version,
-                )
-                services.context_buffer.clear_group(group)
-                await self._clear_group_history(event, services, group)
-            elif intent.kind is commands.CommandKind.PAUSE:
-                self._set_paused(stored, group, paused=True)
-                services.context_buffer.clear_group(group)
-            else:  # RESUME
-                self._set_paused(stored, group, paused=False)
-        except storage.PolicyRefused:
-            # 本群没有策略行（从未告知）或版本不匹配：不生效，按忽略记录（不发提示）。
-            services.dedup.finish(key, Outcome.COMPLETED)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        except storage.StorageFailure:
-            self._storage_failed(services, facts, message_id, category=redact.EventCategory.CONTEXT_OP)
-            services.dedup.finish(key, Outcome.COMPLETED)
-            return
-
-        self._audit(services, redact.EventCategory.CONTEXT_OP)
-        services.dedup.finish(key, Outcome.COMPLETED)
-
-    @staticmethod
-    def _set_paused(stored: storage.Storage, group: GroupKey, *, paused: bool) -> None:
-        """暂停 / 恢复；**没有策略行时先建行**——从未开启采集的群也必须能静音。
-
-        `bump_revision` 建出的行是"未告知 + 未开启"，因此不会让采集意外打开。
-        """
-        try:
-            stored.groups.set_paused(group, paused=paused)
-        except storage.PolicyRefused:
-            stored.groups.bump_revision(group)
-            stored.groups.set_paused(group, paused=paused)
-
-    # ---- 控制：记忆授权与命令面（S3-03/S3-04） ----
 
     def _memory_snapshot(
         self,

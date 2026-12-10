@@ -133,8 +133,9 @@ OneBot 事件 → main.py（唯一框架入口、薄适配，提取 MessageFacts
 
 | 模块 | 职责 | 必须不做 |
 |---|---|---|
-| `main.py` | Star 生命周期、钩子注册（**只注册 `on_message`**）、唯一装配点与出站路径 `_deliver()`；普通群聊采集分支与 `上下文 退出/加入`；告知两步开启与维护者命令；**记忆授权两步、记忆命令面**；**`帮助` 回执与 401/402 粘滞门禁**（置位后聊天与抽取都不再发起付费调用，解除只有重启/重载）；聊天装配、修订号复核与历史写回 | 不写业务规则、不解析身份、不直接 `event.send`（出站必经 `send_gate`）；采集不落盘、不发消息、不调模型；历史写失败不置持久降级、不影响已送达回复；群开关读策略失败按未暂停放行（R21） |
+| `main.py` | Star 生命周期、钩子注册（**只注册 `on_message`**）、**唯一框架入口**、事件入口与分流、聊天装配、**唯一出站路径 `_deliver()`**、普通群聊采集分支、**401/402 粘滞门禁**（置位后聊天与抽取都不再发起付费调用，解除只有重启/重载）、**宿主窄接口转发**（24 个方法，供三个外移模块调用）。**2026-12-10 重构**：记忆抽取链、记忆命令面、群命令面已分别外移（见 `extraction.py` / `memory_commands.py` / `group_commands.py`），本文件回到薄适配定位（2493 → 1853 行、100 → 85 方法） | 不写业务规则、不解析身份、不直接 `event.send`（出站必经 `send_gate`）；采集不落盘、不发消息、不调模型；历史写失败不置持久降级、不影响已送达回复；群开关读策略失败按未暂停放行（R21） |
 | `memory_commands.py` | 记忆命令面的**装配层**（S3-03/S3-04）：`handle_memory_consent`（授权两步）、`handle_memory_view`（群内查看两步）、`handle_memory_control`（纠正/删除/关闭/删除全部）、`show_consent`/`show_view_notice`（送达成功才记待确认窗口） | **不导入框架**（`astrbot.*`）；**只走固定提示出口**（`FIXED_NOTICE`）——命令永不调用模型、不写互动历史、不触发抽取；暂停群仍可达（需求 §4.4）；不重新实现判定（权限由 `control.authorize`、授权版本比对、存储可用性、出站门控与审计都只有宿主一份实现）；`_deliver_fixed`/`_storage_failed`/`_clear_group_history`/`_record_cleanup_failure` 被聊天路径共用，**留在 `main.py`** |
+| `group_commands.py` | **群级**命令面的装配层：`handle_status`（`千鹤 状态`，全链路只读、模型工作前完成）、`handle_help`（`帮助` 回执）、`handle_context_switch`（`上下文 退出/加入`）、`handle_group_notice`（`群上下文 开启/确认开启`）、`handle_group_control`（`关闭`/`清空`/`暂停`/`恢复`），配套 `describe_group`/`notice_version_ready`/`record_notice`/`deliver_notice`/`set_paused` | **不导入框架**（`astrbot.*`，仅 `TYPE_CHECKING` 下导入类型）；**只走固定提示出口**（`FIXED_NOTICE`）——命令永不调用模型、不写互动历史、不触发抽取；`千鹤 暂停` 期间 `FIXED_NOTICE` 仍可达；**平台实例读取留在宿主**（`host.observe_platform`，本模块不碰 `context.get_platform_inst()`）；不重新实现判定（权限由 `control.authorize`、存储可用性、群开关、修订号、出站门控与审计都只有宿主一份实现） |
 | `extraction.py` | 记忆抽取链的**装配层**（S3-07/S3-10）：`run_extraction` 按「准入 → 预留 → 调度 → 解析 → 单事务写回」串起存储、预算、调度与模型调用；`ExtractionHost`/`ExtractionServices` 两个 Protocol 声明宿主窄接口 | **不导入框架**（`astrbot.*`）；不产生任何出站、不调用 `_deliver`、无面向群成员的文案；**不重新实现判定**（付费门禁、存储可用性、群开关、授权版本比对、模型调用与审计都只有宿主一份实现）；不反向依赖 `main`（`main` 导入本模块）；`_memory_store`/`_memory_authorized` 等被多路径共用的方法**留在 `main.py`** |
 | `config.py` | fail-closed 配置模型：任一字段缺失或畸形 → 整体退回哨兵 `Settings()`（拒绝全部） | 不默认开启采集/记忆；密钥不进 `repr` |
 | `policy.py` | 纯触发形态分类：`IGNORE` / `EMPTY_OR_UNSUPPORTED` / `UNSUPPORTED_ATTACHMENT` / `TEXT_CANDIDATE`；`is_trusted_scope` 是权限与触发**共用的唯一谓词** | 不判权限、不读 DB、不判采集资格、不做指令分流；`UNSUPPORTED_ATTACHMENT` 的固定提示**由装配层接线**（`main._handle_attachment` → `fixed_notice.ATTACHMENT_NOTICE_TEXT`，S4-01；本模块只出分类结果，不碰文案） |
@@ -164,11 +165,11 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
 
 ### 4.3 框架装配事实（已核验）
 
-- **唯一 handler**：`main.py:461-462`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
-  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:468-470`（K1/K5）。
-- **唯一出站**：`_deliver()`（`main.py:2062`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:2106`）。
-  三个包装出口：`_deliver_notice`（`main.py:1702`，告知全文）、`_deliver_memory`（`main.py:1846`，记忆类回执）、
-  `_deliver_fixed`（`main.py:1871`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
+- **唯一 handler**：`main.py:462-463`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
+  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:469-471`（K1/K5）。
+- **唯一出站**：`_deliver()`（`main.py:1713`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:1757`）。
+  三个包装出口：`_deliver_notice`（**已外移**至 `group_commands.deliver_notice`，告知全文）、`_deliver_memory`（`main.py:1497`，记忆类回执）、
+  `_deliver_fixed`（`main.py:1522`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
 - **群内用户可见输出穷举**：① `千鹤 状态`（既有报告 + 一行群上下文状态 + 金额已配置时的价目表行）；② `群上下文 开启` 与确认失败时的重发全文（附录 C.1 逐字）；
   ③ `记忆 开启` 与确认失败时的重发全文（附录 C.2 逐字）、`记忆 查看` 的提示（附录 C.3 逐字）与确认后的列表、其余记忆命令的回执；
   ④ **`帮助` 的逐字使用说明**（附录 C.6，S1-17）；⑤ `@` 后的模型聊天回复；⑥ **固定提示**（附录 C.5 逐字）：附件能力、超预算、失败、空回复、忙碌、暂不可用。
@@ -184,7 +185,7 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
   两者都不进 system 且受同一 8192 预算裁剪；`_no_save` 另行处理整轮排除（K6）。
 - **配置生效时机**：`limits`、`budget`（含**价目表 `model_prices`**，S4-01）与两个记忆确认窗口（取 `memory.auth_confirm_ttl_seconds`）在 `initialize()` 时固定
   （运行时改动需重载插件）；身份、允许群、维护者映射与金额开关**每个事件重读**。
-- **测试注入点**（`main.py:300-310`）：`clock` / `datetime_clock` / `redactor_salt` / `storage_path` /
+- **测试注入点**（`main.py:303-312`）：`clock` / `datetime_clock` / `redactor_salt` / `storage_path` /
   `history_cleaner` / `history_store` / `price_table`——`price_table` 注入时优先于配置；生产由 `model_prices` 构造，未配置即空价目表（R20）。
 
 ### 4.4 不可违背的硬约束
@@ -253,7 +254,7 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
   （执行状态变更、无回执文案——这是既定设计，不是待办）。
 - **模型可见文本**：`EXTRACTION_RULES`（待审初稿）、`MEMORY_BLOCK_TITLE`（待评审）、
   `MATERIAL_TITLE`；类别名已随 3f 按需求 §4.3 原文定稿（群内列表与注入块共用同一份）。
-- **维护者可见新文案**：`notice.describe_policy`（`notice.py:169`）、`main._describe_group`（`main.py:1457` 附近）、
+- **维护者可见新文案**：`notice.describe_policy`（`notice.py:169`）、`group_commands.describe_group`（**已外移**）、
   `health.py` 的清理失败行与**价目表片段**（`health.py` 的 `format_report`，随批次 4a 组装但**标记待评审**）。
   （`check_audit.py` 的 `AuditRecord` 字段闭集与 `AUDIT_CHECKLIST` 输出属**核验脚本**，不面向群成员。）
 - **建议参数（值已写死但标注“待评审”，改动需在 docs/03 记录理由）**：去重窗口 600s / 容量 2048
