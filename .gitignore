@@ -17,3 +17,6 @@ __pycache__/
 *.db-shm
 *.log
 .DS_Store
+
+# AI 协作工作日志（不属于项目产物）
+/.workbuddy/

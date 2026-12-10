@@ -93,12 +93,24 @@ class ModelPrice:
 
     input_per_million: Decimal
     output_per_million: Decimal
+    cached_input_per_million: Decimal | None = None
+    """缓存命中输入的每百万 token 单价；``None`` 表示未知，核算时保守回落到未命中价。
+
+    提供商对命中前缀缓存的输入按远低于未命中的单价计费（DeepSeek V4.1-Flash 现行
+    约 $0.003/M 对 $0.15/M）。不填时回落到 ``input_per_million``——只会高估成本、
+    让预算更早收紧，方向保守；填入真实值才能得到准确核算。
+    """
 
     def __post_init__(self) -> None:
         for name in ("input_per_million", "output_per_million"):
             value = getattr(self, name)
             if not isinstance(value, Decimal) or not value.is_finite() or value < 0:
                 raise ValueError(f"{name} 必须是非负有限 Decimal：{value!r}")
+        cached = self.cached_input_per_million
+        if cached is not None and (
+            not isinstance(cached, Decimal) or not cached.is_finite() or cached < 0
+        ):
+            raise ValueError(f"cached_input_per_million 必须是非负有限 Decimal 或 None：{cached!r}")
 
 
 @dataclass(frozen=True)
@@ -296,24 +308,38 @@ def _parse_prices(raw: object) -> Mapping[str, ModelPrice]:
 
     模型 ID 与提供商 `get_model()` 的返回值**逐字比对**（不做大小写或别名归一），
     因此这里只检查"非空且无首尾空白"，不猜测用户想写哪个模型。
+
+    ``cached_input_per_million`` 是**可选键**：缺省即"缓存价未知"，核算时保守回落到
+    未命中价。既有配置（只含两个键）因此继续有效，不会因新增字段而退回哨兵。
     """
     if not isinstance(raw, dict):
         raise ValueError("model_prices 必须是模型 ID 到单价的映射")
     prices: dict[str, ModelPrice] = {}
-    expected = {"input_per_million", "output_per_million"}
+    required = {"input_per_million", "output_per_million"}
+    optional = {"cached_input_per_million"}
     for model, price in raw.items():
         if not _is_plain_str(model):
             raise ValueError(f"model_prices 的模型 ID 不合格：{model!r}")
-        if not isinstance(price, dict) or set(price) != expected:
+        if not isinstance(price, dict):
+            raise ValueError(f"model_prices[{model}] 必须是映射")
+        keys = set(price)
+        if not required <= keys or not keys <= (required | optional):
             raise ValueError(
-                f"model_prices[{model}] 必须恰含 input_per_million 与 output_per_million"
+                f"model_prices[{model}] 必须含 input_per_million 与 output_per_million，"
+                f"可选 cached_input_per_million；实际键：{sorted(keys)}"
             )
+        cached_raw = price.get("cached_input_per_million")
         prices[model] = ModelPrice(
             input_per_million=_require_price(
                 price["input_per_million"], f"model_prices[{model}].input_per_million"
             ),
             output_per_million=_require_price(
                 price["output_per_million"], f"model_prices[{model}].output_per_million"
+            ),
+            cached_input_per_million=(
+                None
+                if cached_raw is None
+                else _require_price(cached_raw, f"model_prices[{model}].cached_input_per_million")
             ),
         )
     return prices

@@ -58,7 +58,7 @@ export ASTRBOT_BUILD_DASHBOARD=0   # 阻止上游构建钩子运行 npm
 ```
 
 ```sh
-# 全量离线核验：8 个核验脚本 + 全部单元测试（当前共 803 项单元测试）
+# 全量离线核验：8 个核验脚本 + 全部单元测试（当前共 814 项单元测试）
 bash scripts/s0/run_all.sh
 
 # 只跑全部单元测试
@@ -80,7 +80,7 @@ env -u VIRTUAL_ENV uv run --project "$PWD/.runtime/astrbot" --no-sync --offline 
 
 `run_all.sh` 的顺序：`check_env`(S0-01) → `check_outbound`(S0-06) → `check_gating`(S0-02) →
 `check_collect`(S0-03) → `check_temp`(S0-04) → `check_history`(S0-05) → `check_single_call`(S1-10) →
-`check_audit`(S4-04) → `unittest discover`。**“全绿” = 8 个脚本各自 exit 0（内部打印 `N/M PASS`）+ 803 项单测全部通过**；任一失败即非全绿。
+`check_audit`(S4-04) → `unittest discover`。**“全绿” = 8 个脚本各自 exit 0（内部打印 `N/M PASS`）+ 814 项单测全部通过**；任一失败即非全绿。
 
 环境与锁一致性（S0-01 判据，改动环境后必须复核）：
 
@@ -134,6 +134,7 @@ OneBot 事件 → main.py（唯一框架入口、薄适配，提取 MessageFacts
 | 模块 | 职责 | 必须不做 |
 |---|---|---|
 | `main.py` | Star 生命周期、钩子注册（**只注册 `on_message`**）、唯一装配点与出站路径 `_deliver()`；普通群聊采集分支与 `上下文 退出/加入`；告知两步开启与维护者命令；**记忆授权两步、记忆命令面**；**`帮助` 回执与 401/402 粘滞门禁**（置位后聊天与抽取都不再发起付费调用，解除只有重启/重载）；聊天装配、修订号复核与历史写回 | 不写业务规则、不解析身份、不直接 `event.send`（出站必经 `send_gate`）；采集不落盘、不发消息、不调模型；历史写失败不置持久降级、不影响已送达回复；群开关读策略失败按未暂停放行（R21） |
+| `extraction.py` | 记忆抽取链的**装配层**（S3-07/S3-10）：`run_extraction` 按「准入 → 预留 → 调度 → 解析 → 单事务写回」串起存储、预算、调度与模型调用；`ExtractionHost`/`ExtractionServices` 两个 Protocol 声明宿主窄接口 | **不导入框架**（`astrbot.*`）；不产生任何出站、不调用 `_deliver`、无面向群成员的文案；**不重新实现判定**（付费门禁、存储可用性、群开关、授权版本比对、模型调用与审计都只有宿主一份实现）；不反向依赖 `main`（`main` 导入本模块）；`_memory_store`/`_memory_authorized` 等被多路径共用的方法**留在 `main.py`** |
 | `config.py` | fail-closed 配置模型：任一字段缺失或畸形 → 整体退回哨兵 `Settings()`（拒绝全部） | 不默认开启采集/记忆；密钥不进 `repr` |
 | `policy.py` | 纯触发形态分类：`IGNORE` / `EMPTY_OR_UNSUPPORTED` / `UNSUPPORTED_ATTACHMENT` / `TEXT_CANDIDATE`；`is_trusted_scope` 是权限与触发**共用的唯一谓词** | 不判权限、不读 DB、不判采集资格、不做指令分流；`UNSUPPORTED_ATTACHMENT` 的固定提示**装配层尚未接线** |
 | `context_assembly.py` | 人格分层与静态规则 + 动态材料与记忆块装配：`STATIC_RULES`/`PERSONA_VERSION`/`build_chat_plan()`；`render_materials()`、`trim_to_budget()`（8192 预算；先丢群聊材料、再丢记忆行、最后丢历史；无法裁剪即返回 `None` 拒绝）；固定规则只进 system | 不组装上下文材料以外的东西、不调模型、不接受事件对象（因而读不到 `message_str`）、不导入框架（临时标记由 `main.py` 施加） |
@@ -162,11 +163,11 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
 
 ### 4.3 框架装配事实（已核验）
 
-- **唯一 handler**：`main.py:459-461`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
-  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:466-468`（K1/K5）。
-- **唯一出站**：`_deliver()`（`main.py:2255`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:2299`）。
-  三个包装出口：`_deliver_notice`（`main.py:1602`，告知全文）、`_deliver_memory`（`main.py:2039`，记忆类回执）、
-  `_deliver_fixed`（`main.py:2064`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
+- **唯一 handler**：`main.py:460-461`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
+  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:467-469`（K1/K5）。
+- **唯一出站**：`_deliver()`（`main.py:2353`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:2397`）。
+  三个包装出口：`_deliver_notice`（`main.py:1700`，告知全文）、`_deliver_memory`（`main.py:2137`，记忆类回执）、
+  `_deliver_fixed`（`main.py:2162`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
 - **群内用户可见输出穷举**：① `千鹤 状态`（既有报告 + 一行群上下文状态 + 金额已配置时的价目表行）；② `群上下文 开启` 与确认失败时的重发全文（附录 C.1 逐字）；
   ③ `记忆 开启` 与确认失败时的重发全文（附录 C.2 逐字）、`记忆 查看` 的提示（附录 C.3 逐字）与确认后的列表、其余记忆命令的回执；
   ④ **`帮助` 的逐字使用说明**（附录 C.6，S1-17）；⑤ `@` 后的模型聊天回复；⑥ **固定提示**（附录 C.5 逐字）：附件能力、超预算、失败、空回复、忙碌、暂不可用。
@@ -251,7 +252,7 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
   （执行状态变更、无回执文案——这是既定设计，不是待办）。
 - **模型可见文本**：`EXTRACTION_RULES`（待审初稿）、`MEMORY_BLOCK_TITLE`（待评审）、
   `MATERIAL_TITLE`；类别名已随 3f 按需求 §4.3 原文定稿（群内列表与注入块共用同一份）。
-- **维护者可见新文案**：`notice.describe_policy`（`notice.py:170`）、`main._describe_group`（`main.py:1130` 附近）、
+- **维护者可见新文案**：`notice.describe_policy`（`notice.py:169`）、`main._describe_group`（`main.py:1455` 附近）、
   `health.py` 的清理失败行与**价目表片段**（`health.py` 的 `format_report`，随批次 4a 组装但**标记待评审**）。
   （`check_audit.py` 的 `AuditRecord` 字段闭集与 `AUDIT_CHECKLIST` 输出属**核验脚本**，不面向群成员。）
 - **建议参数（值已写死但标注“待评审”，改动需在 docs/03 记录理由）**：去重窗口 600s / 容量 2048
@@ -288,7 +289,7 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
 
 - 测试用标准库 `unittest`，无 pytest/conftest。**必须在仓库根目录运行**：测试以顶层包名
   `astrbot_plugin_chizuru.*` 导入模块，靠 `python -m` 把 CWD 放进 `sys.path`。
-- 规模：**30 个测试模块、803 项用例**；`tests/fakes.py` 不是测试模块（不匹配 `test*.py`），
+- 规模：**30 个测试模块、814 项用例**；`tests/fakes.py` 不是测试模块（不匹配 `test*.py`），
   也不要 import `scripts/s0/`。
 - `tests/test_plugin.py` 使用**真实** AstrBot 框架对象（导入 AstrBot、解析 `metadata.yaml`、
   注入 `_conf_schema.json`、经 `call_handler` 复刻 `star_request.py` 的处理器调用循环）；
@@ -380,3 +381,32 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
    "清理失败计数不跨重启"（4b 遗留笔误）一并回改。
 5. **行为分化 2 处**：`_acquire_provider` 的"取到即清除"删除（提供商"后配置好"需重载）、`帮助` 由静默改为逐字回执；
    既有用例的改写与理由见 docs/03 §5.2 **D38**，**未放宽任何既有断言**。
+
+### 2026-12-08 — 2026-12-10（缓存计费修正 + 抽取链外移 + 双机部署路线）
+
+1. **缓存计费缺陷修正**（`llm.py` / `budget.py` / `config.py`）：`map_usage` 原把框架的
+   `input_other` 与 `input_cached` **相加后统一按未命中价计费**，而提供商对命中前缀缓存的输入
+   按远低于未命中的单价计费（DeepSeek V4.1-Flash 现行约 $0.003/M 对 $0.15/M，**约 50 倍差**），
+   高命中率下会把成本高估数倍、导致预算提前耗尽（恰是 R20 想避免的"静默停摆"）。改：
+   `TokenUsage` 增 `cached_input_tokens`（**含在 `input_tokens` 内**）与派生的
+   `uncached_input_tokens`；`TokenPrice`/`ModelPrice` 增**可选** `cached_input_per_million`
+   （缺省 `None` ⇒ 保守回落到未命中价，方向只会高估不会超支）；`PriceTable.cost` 改三段计价；
+   `main._price_table` 透传缓存价。**既有 `model_prices` 配置（只含两个键）继续有效**，
+   不会因新增字段退回哨兵。
+2. **抽取链编排外移**：新增 `extraction.py`（`ExtractionHost`/`ExtractionServices` 两个 Protocol
+   + `run_extraction`），承载「准入 → 预留 → 调度 → 解析 → 单事务写回」的装配顺序。
+   **7 个被多路径共用的小方法留在 `main.py`**（`_memory_store` 8 处、`_memory_authorized` 2 处、
+   `_model_name` 2 处、`_payment_block` 2 处），经宿主窄接口转发——首次尝试删除它们导致 37 个
+   error 与测试挂起，已回退重做。**行为逐字不变**；`main.py` 2402 → 2493 行（转发层比搬走的
+   编排更长，收益是编排独立可读/可单测而非行数下降）。本文件的行号引用已随之同步
+   （唯一 handler `:460-461`、收口 `:467-469`、`_deliver` `:2353`、`event.send` `:2397`、
+   `_deliver_notice` `:1700`、`_deliver_memory` `:2137`、`_deliver_fixed` `:2162`、
+   `_describe_group` `:1455`）。
+3. **测试规模 803 → 814 项**（`test_budget.py` +8 `CachedPricingTests`、`test_llm.py` +3 并改写
+   2 处断言旧行为的用例）；模块数仍为 30。
+4. **部署路线改为双机分工**（docs/03 附录 M.6 整节重写，升至 0.32）：**开发机**（MacBook Pro M4，
+   公司工作机）**因合规限制不能安装 Docker**，只写代码与跑离线单测；**运行机**为
+   MacBook Pro 16" 2019（x86_64 / 16G / 512G，已归属个人），承担 NapCat + AstrBot + 7×24 常开，
+   走 Colima 的 `linux/amd64` 容器。**不买云服务器**（家宽 IP 的 QQ 风控显著优于机房 IP）；
+   云服务器留作后续升级路径。**Q2 记录 QQ 小号尚未申请**——当前唯一阻塞项，需先养号。
+5. **未执行任何在线步骤**：O-01—O-21 仍全部"未执行"，四道阶段门仍未通过；**S4 仍不得宣称完成**。

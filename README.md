@@ -41,6 +41,7 @@
 ```text
 astrbot_plugin_chizuru/   插件本体（唯一框架入口是 main.py）
   main.py                 生命周期与钩子注册、唯一装配点与出站路径
+  extraction.py           记忆抽取链装配层（准入→预留→调度→解析→写回；不导入框架、零出站）
   config.py               fail-closed 配置模型（畸形配置整体拒绝）
   policy.py               纯触发分类（只判触发形态，不判权限/采集资格）
   keys.py                 隔离键与修订号快照
@@ -71,7 +72,7 @@ environment/uv.lock       受控依赖锁
 ## 开发与验证
 
 ```bash
-# S0 离线核验 + 全部单元测试（当前 803 项 + 8 个核验脚本，可重复）
+# S0 离线核验 + 全部单元测试（当前 814 项 + 8 个核验脚本，可重复）
 bash scripts/s0/run_all.sh
 ```
 

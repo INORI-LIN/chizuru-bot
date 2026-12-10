@@ -118,6 +118,7 @@ from astrbot.core.platform.message_type import MessageType
 from . import (
     commands,
     context_assembly,
+    extraction,
     fixed_notice,
     health,
     help_notice,
@@ -1111,91 +1112,20 @@ class ChizuruPlugin(Star):
         message_id: str,
         revision: RevisionSnapshot | None,
     ) -> None:
-        """回复流程之后运行的后台抽取（S3-07/S3-10）。
+        """回复流程之后运行的后台抽取（S3-07/S3-10）——**转发到 `extraction.run_extraction`**。
 
-        **这条路径没有任何出站**：不调用 `_deliver`，也没有任何文案——"不产生已记住通知"
-        因此是结构事实。失败只记审计与计数，绝不抛出到处理器外：已送达的聊天不受影响。
-
-        准入的四种拒绝都是**静默且常态**的（未授权、已暂停、总开关关闭、预算未配置），
-        所以不逐条写审计——它们是默认状态而非异常，逐条记录只会把日志淹掉；维护者从
-        `千鹤 状态` 的预算行与配置即可看到。
+        编排顺序、失败配对与审计口径在 `extraction.py`；本方法只把宿主（`self`）的窄接口
+        交给它。**这条路径没有任何出站**，也不产生任何文案。
         """
-        if not settings.memory.extraction_enabled or not services.budget.extraction_allowed:
-            # 默认关闭（总开关关闭或预算未配置）：连存储都不读。判定仍由 `memory.admit`
-            # 收口，这里只是避免在"从不会抽取"的部署里每轮多读两次库。
-            return
-        if self._payment_block(services) is not None:
-            # 401/402 粘滞降级（S4-01）：付费调用已停用，抽取不得例外。静默——标志是在
-            # 置位的那一刻记的 DEGRADATION 审计，这里逐条记录只会把日志淹掉。
-            return
-        stored = self._memory_store(services)
-        if stored is None:
-            return  # 无存储或已降级 = 记忆子系统不可用（R21、S3-11），不是错误
-        group = self._group_key(facts)
-        member = MemberKey(group, facts.sender_id)
-        admission = memory.admit(
-            source_text=facts.direct_text,
-            authorized=self._memory_authorized(stored, member),
-            paused=self._group_paused(stored, group),
-            extraction_enabled=settings.memory.extraction_enabled,
-            budget_allows=services.budget.extraction_allowed,
-        )
-        if not admission.allowed:
-            return
-
-        plan = memory.build_request(
-            source_text=admission.source_text,
-            max_retries=settings.limits.max_retries,
-        )
-        reservation = self._reserve_extraction(services, provider)
-        if reservation is None:
-            return
-
-        try:
-            result = await services.scheduler.submit_extraction(
-                group,
-                lambda deadline: self._ask_extraction(provider, plan, settings, services, deadline),
-            )
-        except AdmissionRefused:
-            # 从未开始：额度可退，事件可重来（与聊天路径同一配对规则）。
-            services.budget.cancel(reservation)
-            self._audit(services, redact.EventCategory.MEMORY_OP, code=redact.ErrorCode.QUEUE_FULL)
-            return
-        except DeadlineExceeded:
-            services.budget.settle(reservation, None)
-            self._mark_extraction_health(services, failed=True)
-            self._audit(
-                services,
-                redact.EventCategory.MEMORY_OP,
-                code=redact.ErrorCode.PROVIDER_UNAVAILABLE,
-            )
-            return
-        except asyncio.CancelledError:
-            services.budget.settle(reservation, None)
-            raise
-
-        services.budget.settle(reservation, result.usage)
-        if result.usage is not None:
-            self._audit(services, redact.EventCategory.TOKEN_USAGE, tokens=result.usage)
-        if memory.counts_as_failure(result):
-            self._mark_extraction_health(services, failed=True)
-            # 401/402 的粘滞降级在抽取侧同样置位（架构 §8.3：停用提供商调用 / 暂停付费
-            # 请求**及抽取**）——聊天成功后仍有并发事件打付费调用，抽取不得绕过。
-            hit = _payment_reason(result.code)
-            if hit is not None:
-                self._mark_payment_degraded(services, *hit)
-        else:
-            self._mark_extraction_health(services, failed=False)
-        self._write_memory(
-            stored,
-            services,
+        await extraction.run_extraction(
+            self,
+            facts,
             settings,
-            member,
-            result,
+            services,
+            provider=provider,
             message_id=message_id,
             revision=revision,
         )
-
     def _write_memory(
         self,
         stored: storage.Storage,
@@ -1307,6 +1237,174 @@ class ChizuruPlugin(Star):
             max_records=settings.memory.max_records_per_member,
             ttl_seconds=settings.memory.ttl_days * 24 * 3600,
         )
+
+    # ---- 抽取链宿主窄接口（供 `extraction` 模块转发；判定仍只有一份实现） ----
+
+    def payment_block(
+        self,
+        services: _Services,
+    ) -> tuple[health.Degradation, redact.ErrorCode] | None:
+        """`extraction.ExtractionHost.payment_block` 的转发。"""
+        return self._payment_block(services)
+
+    @staticmethod
+    def memory_store(services: _Services) -> storage.Storage | None:
+        """`extraction.ExtractionHost.memory_store` 的转发。"""
+        return ChizuruPlugin._memory_store(services)
+
+    @staticmethod
+    def group_key(facts: MessageFacts) -> GroupKey:
+        """`extraction.ExtractionHost.group_key` 的转发。"""
+        return ChizuruPlugin._group_key(facts)
+
+    @staticmethod
+    def group_paused(stored: storage.Storage, group: GroupKey) -> bool:
+        """`extraction.ExtractionHost.group_paused` 的转发。"""
+        return ChizuruPlugin._group_paused(stored, group)
+
+    @staticmethod
+    def memory_authorized(stored: storage.Storage, member: MemberKey) -> bool:
+        """`extraction.ExtractionHost.memory_authorized` 的转发。"""
+        return ChizuruPlugin._memory_authorized(stored, member)
+
+    def reserve_extraction(self, services: _Services, provider: object) -> Reservation | None:
+        """`extraction.ExtractionHost.reserve_extraction` 的转发。"""
+        return self._reserve_extraction(services, provider)
+
+    @staticmethod
+    def mark_extraction_health(services: _Services, *, failed: bool) -> None:
+        """`extraction.ExtractionHost.mark_extraction_health` 的转发。"""
+        ChizuruPlugin._mark_extraction_health(services, failed=failed)
+
+    def write_memory(
+        self,
+        stored: storage.Storage,
+        services: _Services,
+        settings: Settings,
+        member: MemberKey,
+        result: memory.ExtractionResult,
+        *,
+        message_id: str,
+        revision: RevisionSnapshot | None,
+    ) -> None:
+        """`extraction.ExtractionHost.write_memory` 的转发。"""
+        self._write_memory(
+            stored, services, settings, member, result,
+            message_id=message_id, revision=revision,
+        )
+
+    def audit(
+        self,
+        services: _Services,
+        category: redact.EventCategory,
+        **fields: object,
+    ) -> None:
+        """`extraction.ExtractionHost.audit` 的转发（`_audit` 的 keyword-only 形参在此收口）。"""
+        self._audit(services, category, **fields)
+
+    def payment_reason(self, code: redact.ErrorCode | None) -> tuple | None:
+        """`extraction.ExtractionHost.payment_reason` 的转发。"""
+        return _payment_reason(code)
+
+    def mark_payment_degraded(self, services: _Services, *reason: object) -> None:
+        """`extraction.ExtractionHost.mark_payment_degraded` 的转发。"""
+        degradation, code = reason
+        self._mark_payment_degraded(services, degradation, code)
+
+    async def ask_extraction(
+        self,
+        provider: object,
+        plan: llm.LLMRequestPlan,
+        settings: Settings,
+        services: _Services,
+        deadline: Deadline,
+    ) -> memory.ExtractionResult:
+        """`extraction.ExtractionHost.ask_extraction` 的转发。"""
+        return await self._ask_extraction(provider, plan, settings, services, deadline)
+
+    # ---- 抽取链宿主窄接口（供 `extraction` 模块转发；判定仍只有一份实现） ----
+
+    def payment_block(
+        self,
+        services: _Services,
+    ) -> tuple[health.Degradation, redact.ErrorCode] | None:
+        """`extraction.ExtractionHost.payment_block` 的转发。"""
+        return self._payment_block(services)
+
+    @staticmethod
+    def memory_store(services: _Services) -> storage.Storage | None:
+        """`extraction.ExtractionHost.memory_store` 的转发。"""
+        return ChizuruPlugin._memory_store(services)
+
+    @staticmethod
+    def group_key(facts: MessageFacts) -> GroupKey:
+        """`extraction.ExtractionHost.group_key` 的转发。"""
+        return ChizuruPlugin._group_key(facts)
+
+    @staticmethod
+    def group_paused(stored: storage.Storage, group: GroupKey) -> bool:
+        """`extraction.ExtractionHost.group_paused` 的转发。"""
+        return ChizuruPlugin._group_paused(stored, group)
+
+    @staticmethod
+    def memory_authorized(stored: storage.Storage, member: MemberKey) -> bool:
+        """`extraction.ExtractionHost.memory_authorized` 的转发。"""
+        return ChizuruPlugin._memory_authorized(stored, member)
+
+    def reserve_extraction(self, services: _Services, provider: object) -> Reservation | None:
+        """`extraction.ExtractionHost.reserve_extraction` 的转发。"""
+        return self._reserve_extraction(services, provider)
+
+    @staticmethod
+    def mark_extraction_health(services: _Services, *, failed: bool) -> None:
+        """`extraction.ExtractionHost.mark_extraction_health` 的转发。"""
+        ChizuruPlugin._mark_extraction_health(services, failed=failed)
+
+    def write_memory(
+        self,
+        stored: storage.Storage,
+        services: _Services,
+        settings: Settings,
+        member: MemberKey,
+        result: memory.ExtractionResult,
+        *,
+        message_id: str,
+        revision: RevisionSnapshot | None,
+    ) -> None:
+        """`extraction.ExtractionHost.write_memory` 的转发。"""
+        self._write_memory(
+            stored, services, settings, member, result,
+            message_id=message_id, revision=revision,
+        )
+
+    def audit(
+        self,
+        services: _Services,
+        category: redact.EventCategory,
+        **fields: object,
+    ) -> None:
+        """`extraction.ExtractionHost.audit` 的转发（`_audit` 的 keyword-only 形参在此收口）。"""
+        self._audit(services, category, **fields)
+
+    def payment_reason(self, code: redact.ErrorCode | None) -> tuple | None:
+        """`extraction.ExtractionHost.payment_reason` 的转发。"""
+        return _payment_reason(code)
+
+    def mark_payment_degraded(self, services: _Services, *reason: object) -> None:
+        """`extraction.ExtractionHost.mark_payment_degraded` 的转发。"""
+        degradation, code = reason
+        self._mark_payment_degraded(services, degradation, code)
+
+    async def ask_extraction(
+        self,
+        provider: object,
+        plan: llm.LLMRequestPlan,
+        settings: Settings,
+        services: _Services,
+        deadline: Deadline,
+    ) -> memory.ExtractionResult:
+        """`extraction.ExtractionHost.ask_extraction` 的转发。"""
+        return await self._ask_extraction(provider, plan, settings, services, deadline)
 
     # ---- 控制：千鹤 状态 ----
 

@@ -105,7 +105,7 @@
   "model_prices": {
     "type": "dict",
     "description": "模型 ID 到每百万 token 单价的映射",
-    "hint": "形如 {\"deepseek-chat\": {\"input_per_million\": 1.0, \"output_per_million\": 2.0}}。模型 ID 必须与提供商返回值逐字一致（不区分大小写不生效）。留空表示价格未知：一旦配置金额，所有模型请求都会被保守拒绝。",
+    "hint": "形如 {\"deepseek-flash\": {\"input_per_million\": 0.15, \"output_per_million\": 0.60, \"cached_input_per_million\": 0.003}}。模型 ID 必须与提供商返回值逐字一致（不区分大小写不生效）。cached_input_per_million 可选：命中前缀缓存的输入单价，缺省按未命中价保守计费（只会高估、让预算更早收紧）。留空表示价格未知：一旦配置金额，所有模型请求都会被保守拒绝。",
     "default": {}
   },
   "provider_concurrency_global": {

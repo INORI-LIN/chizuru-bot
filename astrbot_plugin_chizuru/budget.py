@@ -70,17 +70,37 @@ class BudgetRefused(Exception):
 class TokenUsage:
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_input_tokens: int = 0
+    """``input_tokens`` 中命中提供商前缀缓存的部分（**已包含在 ``input_tokens`` 内**）。
+
+    提供商按"未命中价"与"缓存命中价"两档计费，价差可达数十倍（DeepSeek V4.1-Flash
+    现行价为 $0.15/M 对 $0.003/M，约 50 倍）。因此必须把命中部分单独保留，
+    **不能与未命中部分相加后统一按未命中价计费**——那会在高命中率下把成本高估数倍，
+    导致预算提前耗尽、机器人提前停摆。
+
+    语义约定：``input_tokens`` 是**输入总量**（含缓存命中），``cached_input_tokens``
+    是其中的命中量，未命中量 = ``input_tokens - cached_input_tokens``。
+    保持"总量"语义是为了让既有的 token 统计与上下文占用判断继续成立。
+    """
 
     def __post_init__(self) -> None:
-        for name in ("input_tokens", "output_tokens"):
+        for name in ("input_tokens", "output_tokens", "cached_input_tokens"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise ValueError(f"{name} 必须是非负整数")
+        if self.cached_input_tokens > self.input_tokens:
+            raise ValueError("cached_input_tokens 不能超过 input_tokens（命中量是输入总量的一部分）")
+
+    @property
+    def uncached_input_tokens(self) -> int:
+        """未命中缓存的输入量，即按未命中价计费的部分。"""
+        return self.input_tokens - self.cached_input_tokens
 
     def __add__(self, other: "TokenUsage") -> "TokenUsage":
         return TokenUsage(
             self.input_tokens + other.input_tokens,
             self.output_tokens + other.output_tokens,
+            self.cached_input_tokens + other.cached_input_tokens,
         )
 
 
@@ -90,12 +110,27 @@ class TokenPrice:
 
     input_per_million: Decimal
     output_per_million: Decimal
+    cached_input_per_million: Decimal | None = None
+    """缓存命中输入的每百万 token 金额；``None`` 表示**未知**。
+
+    未知时回落到 ``input_per_million``（即按未命中价计费）。这是**保守**方向：
+    缓存命中价只会更低，回落只会高估成本、让预算更早收紧，不会低估而超支。
+    配置了真实缓存价的部署应显式填入，以获得准确核算。
+    """
 
     def __post_init__(self) -> None:
         for name in ("input_per_million", "output_per_million"):
             value = getattr(self, name)
             if not isinstance(value, Decimal) or value < 0:
                 raise ValueError(f"{name} 必须是非负 Decimal")
+        cached = self.cached_input_per_million
+        if cached is not None and (not isinstance(cached, Decimal) or cached < 0):
+            raise ValueError("cached_input_per_million 必须是非负 Decimal 或 None")
+
+    @property
+    def effective_cached_input_per_million(self) -> Decimal:
+        """缓存命中单价；未知时保守回落到未命中价。"""
+        return self.input_per_million if self.cached_input_per_million is None else self.cached_input_per_million
 
 
 class PriceTable:
@@ -109,11 +144,17 @@ class PriceTable:
         return bool(self._prices)
 
     def cost(self, model: str, usage: TokenUsage) -> Decimal | None:
+        """按"未命中输入 + 缓存命中输入 + 输出"三段计价。
+
+        ``TokenUsage.input_tokens`` 是输入总量（含命中），因此未命中量需减去
+        ``cached_input_tokens``。缓存单价未知时保守回落到未命中价（只会高估，不会低估）。
+        """
         price = self._prices.get(model)
         if price is None:
             return None
         amount = (
-            price.input_per_million * usage.input_tokens
+            price.input_per_million * usage.uncached_input_tokens
+            + price.effective_cached_input_per_million * usage.cached_input_tokens
             + price.output_per_million * usage.output_tokens
         ) / _MILLION
         return amount.quantize(_AMOUNT_QUANTUM)
