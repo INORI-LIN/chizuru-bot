@@ -134,9 +134,10 @@ OneBot 事件 → main.py（唯一框架入口、薄适配，提取 MessageFacts
 | 模块 | 职责 | 必须不做 |
 |---|---|---|
 | `main.py` | Star 生命周期、钩子注册（**只注册 `on_message`**）、唯一装配点与出站路径 `_deliver()`；普通群聊采集分支与 `上下文 退出/加入`；告知两步开启与维护者命令；**记忆授权两步、记忆命令面**；**`帮助` 回执与 401/402 粘滞门禁**（置位后聊天与抽取都不再发起付费调用，解除只有重启/重载）；聊天装配、修订号复核与历史写回 | 不写业务规则、不解析身份、不直接 `event.send`（出站必经 `send_gate`）；采集不落盘、不发消息、不调模型；历史写失败不置持久降级、不影响已送达回复；群开关读策略失败按未暂停放行（R21） |
+| `memory_commands.py` | 记忆命令面的**装配层**（S3-03/S3-04）：`handle_memory_consent`（授权两步）、`handle_memory_view`（群内查看两步）、`handle_memory_control`（纠正/删除/关闭/删除全部）、`show_consent`/`show_view_notice`（送达成功才记待确认窗口） | **不导入框架**（`astrbot.*`）；**只走固定提示出口**（`FIXED_NOTICE`）——命令永不调用模型、不写互动历史、不触发抽取；暂停群仍可达（需求 §4.4）；不重新实现判定（权限由 `control.authorize`、授权版本比对、存储可用性、出站门控与审计都只有宿主一份实现）；`_deliver_fixed`/`_storage_failed`/`_clear_group_history`/`_record_cleanup_failure` 被聊天路径共用，**留在 `main.py`** |
 | `extraction.py` | 记忆抽取链的**装配层**（S3-07/S3-10）：`run_extraction` 按「准入 → 预留 → 调度 → 解析 → 单事务写回」串起存储、预算、调度与模型调用；`ExtractionHost`/`ExtractionServices` 两个 Protocol 声明宿主窄接口 | **不导入框架**（`astrbot.*`）；不产生任何出站、不调用 `_deliver`、无面向群成员的文案；**不重新实现判定**（付费门禁、存储可用性、群开关、授权版本比对、模型调用与审计都只有宿主一份实现）；不反向依赖 `main`（`main` 导入本模块）；`_memory_store`/`_memory_authorized` 等被多路径共用的方法**留在 `main.py`** |
 | `config.py` | fail-closed 配置模型：任一字段缺失或畸形 → 整体退回哨兵 `Settings()`（拒绝全部） | 不默认开启采集/记忆；密钥不进 `repr` |
-| `policy.py` | 纯触发形态分类：`IGNORE` / `EMPTY_OR_UNSUPPORTED` / `UNSUPPORTED_ATTACHMENT` / `TEXT_CANDIDATE`；`is_trusted_scope` 是权限与触发**共用的唯一谓词** | 不判权限、不读 DB、不判采集资格、不做指令分流；`UNSUPPORTED_ATTACHMENT` 的固定提示**装配层尚未接线** |
+| `policy.py` | 纯触发形态分类：`IGNORE` / `EMPTY_OR_UNSUPPORTED` / `UNSUPPORTED_ATTACHMENT` / `TEXT_CANDIDATE`；`is_trusted_scope` 是权限与触发**共用的唯一谓词** | 不判权限、不读 DB、不判采集资格、不做指令分流；`UNSUPPORTED_ATTACHMENT` 的固定提示**由装配层接线**（`main._handle_attachment` → `fixed_notice.ATTACHMENT_NOTICE_TEXT`，S4-01；本模块只出分类结果，不碰文案） |
 | `context_assembly.py` | 人格分层与静态规则 + 动态材料与记忆块装配：`STATIC_RULES`/`PERSONA_VERSION`/`build_chat_plan()`；`render_materials()`、`trim_to_budget()`（8192 预算；先丢群聊材料、再丢记忆行、最后丢历史；无法裁剪即返回 `None` 拒绝）；固定规则只进 system | 不组装上下文材料以外的东西、不调模型、不接受事件对象（因而读不到 `message_str`）、不导入框架（临时标记由 `main.py` 施加） |
 | `history.py` | `@` 互动历史：`_at` 私有键、成对解析（不合格条目保守丢弃）、20 轮/24 小时取严、`flatten()` 剥离私有键、`storage_entries()` 写回形状、`should_record()`（送达 ∧ 非记忆辅助轮）、`trim_stored()`（启动裁剪只动 `_at` 成对条目） | 不导入框架、不做 IO、不判权限、不复制全历史（存储归框架会话存储）；裁剪不误删框架条目 |
 | `notice.py` | 群告知文案与两步确认窗口：`NOTICE_TEXT`/`NOTICE_VERSION`（附录 C.1 逐字 + 指纹）、每群单槽 5 分钟窗口（换人即作废、有界、惰性淘汰）、`describe_policy()` 状态行 | 不导入框架/sqlite/asyncio、不做 IO、不调模型、不发消息、不判权限、不读配置（版本由调用方传入） |
@@ -163,11 +164,11 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
 
 ### 4.3 框架装配事实（已核验）
 
-- **唯一 handler**：`main.py:460-461`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
-  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:467-469`（K1/K5）。
-- **唯一出站**：`_deliver()`（`main.py:2353`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:2397`）。
-  三个包装出口：`_deliver_notice`（`main.py:1700`，告知全文）、`_deliver_memory`（`main.py:2137`，记忆类回执）、
-  `_deliver_fixed`（`main.py:2162`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
+- **唯一 handler**：`main.py:461-462`，`@filter.platform_adapter_type(AIOCQHTTP)` + `@filter.event_message_type(ALL, priority=1000)`；
+  收口三件套 `stop_event() + clear_result() + should_call_llm(True)` 在 `main.py:468-470`（K1/K5）。
+- **唯一出站**：`_deliver()`（`main.py:2062`），出站前必过 `send_gate.evaluate`，`event.send` 抛异常即 `SEND_UNCERTAIN` 且**不重发**（唯一 `event.send` 调用在 `main.py:2106`）。
+  三个包装出口：`_deliver_notice`（`main.py:1702`，告知全文）、`_deliver_memory`（`main.py:1846`，记忆类回执）、
+  `_deliver_fixed`（`main.py:1871`，**固定提示与 `帮助` 回执**，S4-01/S1-17，固定 `FIXED_NOTICE + llm_invoked=False + revision=None`）。
 - **群内用户可见输出穷举**：① `千鹤 状态`（既有报告 + 一行群上下文状态 + 金额已配置时的价目表行）；② `群上下文 开启` 与确认失败时的重发全文（附录 C.1 逐字）；
   ③ `记忆 开启` 与确认失败时的重发全文（附录 C.2 逐字）、`记忆 查看` 的提示（附录 C.3 逐字）与确认后的列表、其余记忆命令的回执；
   ④ **`帮助` 的逐字使用说明**（附录 C.6，S1-17）；⑤ `@` 后的模型聊天回复；⑥ **固定提示**（附录 C.5 逐字）：附件能力、超预算、失败、空回复、忙碌、暂不可用。
@@ -252,7 +253,7 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
   （执行状态变更、无回执文案——这是既定设计，不是待办）。
 - **模型可见文本**：`EXTRACTION_RULES`（待审初稿）、`MEMORY_BLOCK_TITLE`（待评审）、
   `MATERIAL_TITLE`；类别名已随 3f 按需求 §4.3 原文定稿（群内列表与注入块共用同一份）。
-- **维护者可见新文案**：`notice.describe_policy`（`notice.py:169`）、`main._describe_group`（`main.py:1455` 附近）、
+- **维护者可见新文案**：`notice.describe_policy`（`notice.py:169`）、`main._describe_group`（`main.py:1457` 附近）、
   `health.py` 的清理失败行与**价目表片段**（`health.py` 的 `format_report`，随批次 4a 组装但**标记待评审**）。
   （`check_audit.py` 的 `AuditRecord` 字段闭集与 `AUDIT_CHECKLIST` 输出属**核验脚本**，不面向群成员。）
 - **建议参数（值已写死但标注“待评审”，改动需在 docs/03 记录理由）**：去重窗口 600s / 容量 2048
@@ -410,3 +411,45 @@ docs/03 §3.2 的目录树是**拟议结构 + 【已实现】标注**的混合�
    走 Colima 的 `linux/amd64` 容器。**不买云服务器**（家宽 IP 的 QQ 风控显著优于机房 IP）；
    云服务器留作后续升级路径。**Q2 记录 QQ 小号尚未申请**——当前唯一阻塞项，需先养号。
 5. **未执行任何在线步骤**：O-01—O-21 仍全部"未执行"，四道阶段门仍未通过；**S4 仍不得宣称完成**。
+
+### 2026-12-10（续）— 记忆命令面外移 + 修掉上批引入的重复定义
+
+1. **新增 `memory_commands.py`**（408 行）：记忆命令面的装配层——`handle_memory_consent`
+   （授权两步）、`handle_memory_view`（群内查看两步）、`handle_memory_control`
+   （纠正/删除/关闭/删除全部）、`show_consent`/`show_view_notice`（送达成功才记待确认窗口）。
+   `MemoryCommandHost` Protocol 声明宿主窄接口；**不导入框架**、**只走固定提示出口**
+   （命令永不调用模型、不写互动历史、不触发抽取）、暂停群仍可达。
+2. **修掉上批引入的重复定义**：上一批加 `extraction` 宿主转发时，同一段 84 行被插入了
+   **两次**，导致 12 个方法重复定义（`audit` / `group_key` / `memory_store` / `payment_block`
+   等）。Python 后定义覆盖前者所以测试全绿，但这是必须修的代码质量问题——已删除第二份。
+   今后插入代码块前必须校验锚点唯一（`s.count(anchor) == 1`）。
+3. `main.py` 2493 → **2202 行**；方法数 100 → 97。`_deliver_fixed` / `_storage_failed` /
+   `_clear_group_history` / `_record_cleanup_failure` 被聊天路径与群命令面共用，**留在 `main.py`**。
+4. **修正 `AGENTS.md` 笔误**：`policy.py` 行原写「`UNSUPPORTED_ATTACHMENT` 的固定提示
+   **装配层尚未接线**」，实际 `main._handle_attachment` 自 S4-01 起已接线（同文件变更记录
+   早已回写"不再是未接线能力"，模块表漏改）。
+5. 本文件行号引用已再次同步（handler `:461-462`、收口 `:468-470`、`_deliver` `:2062`、
+   `event.send` `:2106`、`_deliver_notice` `:1702`、`_deliver_memory` `:1846`、
+   `_deliver_fixed` `:1871`、`_describe_group` `:1457`）。
+6. **行为逐字不变**：814 项单测全通过（模块数仍为 30）。
+
+### 2026-12-10（续）— 记忆命令面外移 + 修掉上批引入的重复定义
+
+1. **新增 `memory_commands.py`**（408 行）：记忆命令面的装配层——`handle_memory_consent`
+   （授权两步）、`handle_memory_view`（群内查看两步）、`handle_memory_control`
+   （纠正/删除/关闭/删除全部）、`show_consent`/`show_view_notice`（送达成功才记待确认窗口）。
+   `MemoryCommandHost` Protocol 声明宿主窄接口；**不导入框架**、**只走固定提示出口**
+   （命令永不调用模型、不写互动历史、不触发抽取）、暂停群仍可达。
+2. **修掉上批引入的重复定义**：上一批加 `extraction` 宿主转发时，同一段 84 行被插入了
+   **两次**，导致 12 个方法重复定义（`audit` / `group_key` / `memory_store` / `payment_block`
+   等）。Python 后定义覆盖前者所以测试全绿，但这是必须修的代码质量问题——已删除第二份。
+   今后插入代码块前必须校验锚点唯一（`s.count(anchor) == 1`）。
+3. `main.py` 2493 → **2202 行**；方法数 100 → 97。`_deliver_fixed` / `_storage_failed` /
+   `_clear_group_history` / `_record_cleanup_failure` 被聊天路径与群命令面共用，**留在 `main.py`**。
+4. **修正 `AGENTS.md` 笔误**：`policy.py` 行原写「`UNSUPPORTED_ATTACHMENT` 的固定提示
+   **装配层尚未接线**」，实际 `main._handle_attachment` 自 S4-01 起已接线（同文件变更记录
+   早已回写"不再是未接线能力"，模块表漏改）。
+5. 本文件行号引用已再次同步（handler `:461-462`、收口 `:468-470`、`_deliver` `:2062`、
+   `event.send` `:2106`、`_deliver_notice` `:1702`、`_deliver_memory` `:1846`、
+   `_deliver_fixed` `:1871`、`_describe_group` `:1457`）。
+6. **行为逐字不变**：814 项单测全通过（模块数仍为 30）。

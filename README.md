@@ -42,6 +42,7 @@
 astrbot_plugin_chizuru/   插件本体（唯一框架入口是 main.py）
   main.py                 生命周期与钩子注册、唯一装配点与出站路径
   extraction.py           记忆抽取链装配层（准入→预留→调度→解析→写回；不导入框架、零出站）
+  memory_commands.py      记忆命令面装配层（授权两步/查看/纠正/删除；只走固定提示、不调模型）
   config.py               fail-closed 配置模型（畸形配置整体拒绝）
   policy.py               纯触发分类（只判触发形态，不判权限/采集资格）
   keys.py                 隔离键与修订号快照

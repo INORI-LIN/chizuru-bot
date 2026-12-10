@@ -119,6 +119,7 @@ from . import (
     commands,
     context_assembly,
     extraction,
+    memory_commands,
     fixed_notice,
     health,
     help_notice,
@@ -514,19 +515,19 @@ class ChizuruPlugin(Star):
             commands.CommandKind.MEMORY_ENABLE,
             commands.CommandKind.MEMORY_CONFIRM,
         ):
-            await self._handle_memory_consent(event, facts, settings, services, intent)
+            await memory_commands.handle_memory_consent(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.MEMORY_LIST,
             commands.CommandKind.MEMORY_LIST_CONFIRM,
         ):
-            await self._handle_memory_view(event, facts, settings, services, intent)
+            await memory_commands.handle_memory_view(self, event, facts, settings, services, intent)
         elif intent.kind in (
             commands.CommandKind.MEMORY_STATUS,
             commands.CommandKind.MEMORY_CORRECT,
             commands.CommandKind.MEMORY_DELETE,
             commands.CommandKind.MEMORY_DISABLE,
         ):
-            await self._handle_memory_control(event, facts, settings, services, intent)
+            await memory_commands.handle_memory_control(self, event, facts, settings, services, intent)
         elif intent.kind is commands.CommandKind.HELP:
             await self._handle_help(event, facts, settings, services, intent)
         else:
@@ -1238,89 +1239,90 @@ class ChizuruPlugin(Star):
             ttl_seconds=settings.memory.ttl_days * 24 * 3600,
         )
 
-    # ---- 抽取链宿主窄接口（供 `extraction` 模块转发；判定仍只有一份实现） ----
+    # ---- 记忆命令面宿主窄接口（供 `memory_commands` 模块转发；判定仍只有一份实现） ----
 
-    def payment_block(
+    @staticmethod
+    def message_id(event: AstrMessageEvent) -> str | None:
+        """`memory_commands.MemoryCommandHost.message_id` 的转发。"""
+        return ChizuruPlugin._message_id(event)
+
+    def storage_failed(
         self,
         services: _Services,
-    ) -> tuple[health.Degradation, redact.ErrorCode] | None:
-        """`extraction.ExtractionHost.payment_block` 的转发。"""
-        return self._payment_block(services)
-
-    @staticmethod
-    def memory_store(services: _Services) -> storage.Storage | None:
-        """`extraction.ExtractionHost.memory_store` 的转发。"""
-        return ChizuruPlugin._memory_store(services)
-
-    @staticmethod
-    def group_key(facts: MessageFacts) -> GroupKey:
-        """`extraction.ExtractionHost.group_key` 的转发。"""
-        return ChizuruPlugin._group_key(facts)
-
-    @staticmethod
-    def group_paused(stored: storage.Storage, group: GroupKey) -> bool:
-        """`extraction.ExtractionHost.group_paused` 的转发。"""
-        return ChizuruPlugin._group_paused(stored, group)
-
-    @staticmethod
-    def memory_authorized(stored: storage.Storage, member: MemberKey) -> bool:
-        """`extraction.ExtractionHost.memory_authorized` 的转发。"""
-        return ChizuruPlugin._memory_authorized(stored, member)
-
-    def reserve_extraction(self, services: _Services, provider: object) -> Reservation | None:
-        """`extraction.ExtractionHost.reserve_extraction` 的转发。"""
-        return self._reserve_extraction(services, provider)
-
-    @staticmethod
-    def mark_extraction_health(services: _Services, *, failed: bool) -> None:
-        """`extraction.ExtractionHost.mark_extraction_health` 的转发。"""
-        ChizuruPlugin._mark_extraction_health(services, failed=failed)
-
-    def write_memory(
-        self,
-        stored: storage.Storage,
-        services: _Services,
-        settings: Settings,
-        member: MemberKey,
-        result: memory.ExtractionResult,
-        *,
+        facts: MessageFacts,
         message_id: str,
-        revision: RevisionSnapshot | None,
-    ) -> None:
-        """`extraction.ExtractionHost.write_memory` 的转发。"""
-        self._write_memory(
-            stored, services, settings, member, result,
-            message_id=message_id, revision=revision,
-        )
-
-    def audit(
-        self,
-        services: _Services,
+        *,
         category: redact.EventCategory,
-        **fields: object,
     ) -> None:
-        """`extraction.ExtractionHost.audit` 的转发（`_audit` 的 keyword-only 形参在此收口）。"""
-        self._audit(services, category, **fields)
+        """`memory_commands.MemoryCommandHost.storage_failed` 的转发。"""
+        self._storage_failed(services, facts, message_id, category=category)
 
-    def payment_reason(self, code: redact.ErrorCode | None) -> tuple | None:
-        """`extraction.ExtractionHost.payment_reason` 的转发。"""
-        return _payment_reason(code)
-
-    def mark_payment_degraded(self, services: _Services, *reason: object) -> None:
-        """`extraction.ExtractionHost.mark_payment_degraded` 的转发。"""
-        degradation, code = reason
-        self._mark_payment_degraded(services, degradation, code)
-
-    async def ask_extraction(
+    async def deliver_memory(
         self,
-        provider: object,
-        plan: llm.LLMRequestPlan,
+        event: AstrMessageEvent,
+        facts: MessageFacts,
         settings: Settings,
         services: _Services,
-        deadline: Deadline,
-    ) -> memory.ExtractionResult:
-        """`extraction.ExtractionHost.ask_extraction` 的转发。"""
-        return await self._ask_extraction(provider, plan, settings, services, deadline)
+        group: GroupKey,
+        text: str,
+    ) -> tuple[Outcome, bool]:
+        """`memory_commands.MemoryCommandHost.deliver_memory` 的转发。"""
+        return await self._deliver_memory(event, facts, settings, services, group, text)
+
+    async def reply_memory(
+        self,
+        event: AstrMessageEvent,
+        facts: MessageFacts,
+        settings: Settings,
+        services: _Services,
+        group: GroupKey,
+        text: str,
+        *,
+        count: int | None = None,
+    ) -> Outcome:
+        """`memory_commands.MemoryCommandHost.reply_memory` 的转发。"""
+        return await self._reply_memory(event, facts, settings, services, group, text, count=count)
+
+    async def reply_memory_unavailable(
+        self,
+        event: AstrMessageEvent,
+        facts: MessageFacts,
+        settings: Settings,
+        services: _Services,
+        group: GroupKey,
+        message_id: str,
+    ) -> Outcome:
+        """`memory_commands.MemoryCommandHost.reply_memory_unavailable` 的转发。"""
+        return await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
+
+    def memory_snapshot(
+        self,
+        services: _Services,
+        member: MemberKey,
+    ) -> tuple[bool, tuple[storage.MemoryFact, ...]] | None:
+        """`memory_commands.MemoryCommandHost.memory_snapshot` 的转发。"""
+        return self._memory_snapshot(services, member)
+
+    def clear_group_history(
+        self,
+        services: _Services,
+        facts: MessageFacts,
+        settings: Settings,
+        group: GroupKey,
+        message_id: str,
+    ) -> object:
+        """`memory_commands.MemoryCommandHost.clear_group_history` 的转发。"""
+        return self._clear_group_history(services, facts, settings, group, message_id)
+
+    def record_cleanup_failure(
+        self, services: _Services, group: GroupKey, *, count: int = 1
+    ) -> None:
+        """`memory_commands.MemoryCommandHost.record_cleanup_failure` 的转发。"""
+        self._record_cleanup_failure(services, group, count=count)
+
+    def clear_cleanup_failure(self, services: _Services, group: GroupKey) -> None:
+        """`memory_commands.MemoryCommandHost.clear_cleanup_failure` 的转发。"""
+        self._clear_cleanup_failure(services, group)
 
     # ---- 抽取链宿主窄接口（供 `extraction` 模块转发；判定仍只有一份实现） ----
 
@@ -1821,259 +1823,6 @@ class ChizuruPlugin(Star):
 
     # ---- 控制：记忆授权与命令面（S3-03/S3-04） ----
 
-    async def _handle_memory_consent(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """`记忆 开启` / `记忆 确认开启`：成员级两步授权（S3-03），文案逐字取自附录 C.2。
-
-        第一步只回复说明全文并记录待确认窗口（写入面不发生，也不建库）；第二步在窗口内
-        同群同人才写入授权行（带说明版本）。窗口不满足时**重发全文并重开窗口**——与
-        `群上下文 确认开启` 的失败语义完全一致，因此不需要任何额外失败文案。
-        """
-        group = self._group_key(facts)
-        member = MemberKey(group, facts.sender_id)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        if intent.kind is commands.CommandKind.MEMORY_ENABLE:
-            services.dedup.finish(key, await self._show_consent(event, facts, settings, services, group, member))
-            return
-
-        confirmed = services.memory_consent.confirm(
-            member,
-            actor_id=facts.sender_id,
-            version=memory.CONSENT_VERSION,
-        )
-        if confirmed is not memory.ConsentOutcome.CONFIRMED:
-            services.dedup.finish(key, await self._show_consent(event, facts, settings, services, group, member))
-            return
-
-        stored = self._memory_store(services)
-        if stored is None:
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        try:
-            stored.memories.set_authorized(member, authorized=True, auth_version=memory.CONSENT_VERSION)
-        except storage.StorageFailure:
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        services.dedup.finish(
-            key, await self._reply_memory(event, facts, settings, services, group, memory.CONFIRM_SUCCESS_TEXT)
-        )
-
-    async def _handle_memory_view(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """`记忆 查看` / `记忆 查看 确认`：两步查看（S3-04），先提示群内可见再列出。
-
-        第一步**先确认授权再回提示**（未开启时不引导查看）；第二步**重新读一次**再列出——
-        窗口与读取之间可能已经撤回或过期，列出陈旧内容等于绕过撤回。
-        """
-        group = self._group_key(facts)
-        member = MemberKey(group, facts.sender_id)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        snapshot = self._memory_snapshot(services, member)
-        if snapshot is None:
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        authorized, _records = snapshot
-        if not authorized:
-            services.dedup.finish(
-                key, await self._reply_memory(event, facts, settings, services, group, memory.STATUS_CLOSED_TEXT)
-            )
-            return
-
-        if intent.kind is commands.CommandKind.MEMORY_LIST:
-            services.dedup.finish(key, await self._show_view_notice(event, facts, settings, services, group, member))
-            return
-
-        confirmed = services.memory_view.confirm(
-            member,
-            actor_id=facts.sender_id,
-            version=memory.VIEW_NOTICE_VERSION,
-        )
-        if confirmed is not memory.ConsentOutcome.CONFIRMED:
-            services.dedup.finish(key, await self._show_view_notice(event, facts, settings, services, group, member))
-            return
-
-        snapshot = self._memory_snapshot(services, member)
-        if snapshot is None:
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        authorized, records = snapshot
-        if not authorized:
-            services.dedup.finish(
-                key, await self._reply_memory(event, facts, settings, services, group, memory.STATUS_CLOSED_TEXT)
-            )
-            return
-        services.dedup.finish(
-            key,
-            await self._reply_memory(
-                event, facts, settings, services, group, memory.list_body(records), count=len(records)
-            ),
-        )
-
-    async def _handle_memory_control(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        intent: commands.CommandIntent,
-    ) -> None:
-        """`记忆 状态/纠正/删除/关闭/删除全部`：直接读写本人数据（S3-04）。
-
-        `记忆 关闭` 与 `记忆 删除全部` 是**同一 kind**：需求 §4.4 与附录 C.2 都写作
-        "均撤回授权并清除已有记忆"，因此等价实现，顺序固定为**先撤权、再清空**——反过来
-        会留下"仍授权、无记录"的窗口，抽取可能立刻写回新记录。该分支**不要求当前已授权**：
-        对"已撤回但事实残留"的成员，关闭与删除必须仍然可用。
-        """
-        group = self._group_key(facts)
-        member = MemberKey(group, facts.sender_id)
-        message_id = self._message_id(event)
-        if message_id is None:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        key = DedupKey(group=group, message_id=message_id, action=ActionKind.CHAT_REPLY)
-        if services.dedup.begin(key) is not Claim.FIRST:
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-        if not authorize(intent, facts, settings).allowed:
-            services.dedup.release(key)
-            self._audit(services, redact.EventCategory.IGNORED)
-            return
-
-        if intent.kind is commands.CommandKind.MEMORY_STATUS:
-            snapshot = self._memory_snapshot(services, member)
-            if snapshot is None:
-                services.dedup.finish(
-                    key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-                )
-                return
-            authorized, records = snapshot
-            text = memory.status_line(
-                authorized=authorized,
-                count=len(records),
-                limit=settings.memory.max_records_per_member,
-                days=settings.memory.ttl_days,
-            )
-            services.dedup.finish(
-                key,
-                await self._reply_memory(
-                    event, facts, settings, services, group, text, count=len(records) if authorized else None
-                ),
-            )
-            return
-
-        if intent.kind is commands.CommandKind.MEMORY_CORRECT:
-            stored = self._memory_store(services)
-            if stored is None:
-                services.dedup.finish(
-                    key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-                )
-                return
-            record_id = int(intent.record_id)
-            content = memory.prepare_source(intent.argument)
-            if content is None:
-                services.dedup.finish(
-                    key, await self._reply_memory(event, facts, settings, services, group, memory.CORRECT_REFUSED_TEXT)
-                )
-                return
-            try:
-                updated = stored.memories.correct(member, record_id, content=content)
-            except ValueError:
-                # 编号超出存储层上界：与"没有找到"同一回执（不区分原因）。
-                updated = None
-            except storage.StorageFailure:
-                services.dedup.finish(
-                    key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-                )
-                return
-            text = memory.record_updated(record_id) if updated is not None else memory.record_missing(record_id)
-            services.dedup.finish(key, await self._reply_memory(event, facts, settings, services, group, text))
-            return
-
-        if intent.kind is commands.CommandKind.MEMORY_DELETE:
-            stored = self._memory_store(services)
-            if stored is None:
-                services.dedup.finish(
-                    key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-                )
-                return
-            record_id = int(intent.record_id)
-            try:
-                deleted = stored.memories.delete(member, record_id)
-            except ValueError:
-                deleted = False
-            except storage.StorageFailure:
-                services.dedup.finish(
-                    key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-                )
-                return
-            text = memory.record_deleted(record_id) if deleted else memory.record_missing(record_id)
-            services.dedup.finish(key, await self._reply_memory(event, facts, settings, services, group, text))
-            return
-
-        # 记忆 关闭 / 记忆 删除全部（等价）。
-        stored = self._memory_store(services)
-        if stored is None:
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        try:
-            stored.memories.set_authorized(member, authorized=False, auth_version=memory.CONSENT_VERSION)
-            stored.memories.clear(member)
-        except storage.StorageFailure:
-            # 撤权已生效但清空未完成时也如实回这一句：**不虚报已清除**（架构 §8.3）。
-            services.dedup.finish(
-                key, await self._reply_memory_unavailable(event, facts, settings, services, group, message_id)
-            )
-            return
-        services.dedup.finish(
-            key, await self._reply_memory(event, facts, settings, services, group, memory.DISABLE_SUCCESS_TEXT)
-        )
-
     def _memory_snapshot(
         self,
         services: _Services,
@@ -2093,46 +1842,6 @@ class ChizuruPlugin(Star):
         except storage.StorageFailure:
             return None
         return authorized, records
-
-    async def _show_consent(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        group: GroupKey,
-        member: MemberKey,
-    ) -> Outcome:
-        """回复授权说明全文；**送达成功才记录待确认窗口**（S3-03 步骤 1）。"""
-        outcome, sent = await self._deliver_memory(event, facts, settings, services, group, memory.CONSENT_TEXT)
-        if sent:
-            services.memory_consent.begin(
-                member,
-                actor_id=facts.sender_id,
-                version=memory.CONSENT_VERSION,
-            )
-        self._audit(services, redact.EventCategory.MEMORY_OP)
-        return outcome
-
-    async def _show_view_notice(
-        self,
-        event: AstrMessageEvent,
-        facts: MessageFacts,
-        settings: Settings,
-        services: _Services,
-        group: GroupKey,
-        member: MemberKey,
-    ) -> Outcome:
-        """回复查看提示；**送达成功才记录待确认窗口**（S3-04 步骤 1）。"""
-        outcome, sent = await self._deliver_memory(event, facts, settings, services, group, memory.VIEW_NOTICE_TEXT)
-        if sent:
-            services.memory_view.begin(
-                member,
-                actor_id=facts.sender_id,
-                version=memory.VIEW_NOTICE_VERSION,
-            )
-        self._audit(services, redact.EventCategory.MEMORY_OP)
-        return outcome
 
     async def _deliver_memory(
         self,
